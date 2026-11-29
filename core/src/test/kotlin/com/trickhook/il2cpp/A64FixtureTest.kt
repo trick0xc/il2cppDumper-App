@@ -79,8 +79,8 @@ class A64FixtureTest {
     }
 
     companion object {
-        const val LIBRARY_PATH = "C:/Users/danie/Desktop/dump/arm64/libil2cpp.so"
-        const val METADATA_PATH = "C:/Users/danie/Desktop/dump/arm64/global-metadata.dat"
+        val LIBRARY_PATH = TestData.path("arm64/libil2cpp.so")
+        val METADATA_PATH = TestData.path("arm64/global-metadata.dat")
 
         val analyzer: MethodAnalyzer by lazy {
             val library = File(LIBRARY_PATH)
