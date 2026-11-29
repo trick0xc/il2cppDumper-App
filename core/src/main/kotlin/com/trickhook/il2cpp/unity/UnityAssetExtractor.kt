@@ -328,9 +328,12 @@ class UnityAssetExtractor(
         opener.close()
     }
 
-    private companion object {
-        const val MAX_ERRORS = 200
-        const val MAX_LOGGED_ERRORS = 50
+    companion object {
+        /** Classes with a real exporter; everything else only goes to assets.json. */
+        val EXPORTABLE_CLASSES: Set<String> get() = Exporters.EXPORTABLE
+
+        private const val MAX_ERRORS = 200
+        private const val MAX_LOGGED_ERRORS = 50
     }
 }
 
