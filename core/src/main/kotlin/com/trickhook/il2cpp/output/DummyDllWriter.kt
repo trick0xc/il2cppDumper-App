@@ -134,6 +134,34 @@ class DummyDllWriter(private val executor: Il2CppExecutor) {
      * cada entrega o contexto e descartado, entao o pico e o do maior
      * assembly, nao a soma dos 56.
      */
+    /**
+     * Como [forEachAssembly], mas grava cada assembly direto no stream que [open]
+     * devolve, sem montar o arquivo no heap: o Assembly-CSharp de um jogo grande
+     * passa de 80 MB e o arquivo montado mais as copias era o que estourava o
+     * heap. Se faltar memoria no meio, [discard] recebe o nome para apagar o
+     * arquivo parcial.
+     */
+    fun writeAssemblies(open: (name: String) -> java.io.OutputStream, discard: (name: String) -> Unit) {
+        for (imageIndex in metadata.imageDefs.indices) {
+            val name = metadata.getString(metadata.imageDefs[imageIndex].nameIndex)
+            try {
+                val ctx = Context(imageIndex)
+                val types = typeRange(ctx)
+                declarePass(ctx, types)
+                typeDefPass(ctx, types)
+                fieldPass(ctx, types)
+                methodPass(ctx, types)
+                paramPass(ctx, types)
+                detailPass(ctx, types)
+                open(name).use { ctx.builder.writeTo(it) }
+            } catch (noMemory: OutOfMemoryError) {
+                skipped += name
+                runCatching { discard(name) }
+                System.gc()
+            }
+        }
+    }
+
     fun forEachAssembly(consumer: (name: String, bytes: ByteArray) -> Unit) {
         for (imageIndex in metadata.imageDefs.indices) {
             val name = metadata.getString(metadata.imageDefs[imageIndex].nameIndex)

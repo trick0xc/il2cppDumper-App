@@ -298,6 +298,13 @@ class AssemblyBuilder(
     }
 
     fun build(): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        writeTo(out)
+        return out.toByteArray()
+    }
+
+    /** Grava o assembly direto em [out], sem montar o arquivo inteiro no heap. */
+    fun writeTo(out: java.io.OutputStream) {
         tables.add(Tbl.MODULE, 0, strings.add(moduleName), guids.add(moduleGuid()), 0, 0)
         emitGenericParams()
         tables.add(
@@ -307,8 +314,8 @@ class AssemblyBuilder(
             0, 0, strings.add(assemblyName), 0
         )
         sortRequiredTables()
-        val metadata = MetadataRoot.build(tables, strings, userStrings, guids, blobs)
-        return PeWriter(metadata, bodies.toByteArray()).build()
+        val metadata = MetadataRoot.prepare(tables, strings, userStrings, guids, blobs)
+        PeWriter(metadata, bodies.backing(), bodies.size).writeTo(out)
     }
 
     private fun emitGenericParams() {

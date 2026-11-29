@@ -13,10 +13,14 @@ package com.trickhook.il2cpp.dotnet
  * dele, mas ferramentas conferem a consistencia do cabecalho, entao sai igual.
  */
 class PeWriter(
-    private val metadata: ByteArray,
+    private val metadata: MetadataImage,
     private val code: ByteArray = ByteArray(0),
+    private val codeLength: Int = code.size,
     private val entryPointToken: Int = 0
 ) {
+
+    constructor(metadata: ByteArray, code: ByteArray = ByteArray(0), entryPointToken: Int = 0) :
+        this(MetadataImage.of(metadata), code, code.size, entryPointToken)
 
     companion object {
         private const val FILE_ALIGNMENT = 0x200
@@ -48,43 +52,42 @@ class PeWriter(
     }
 
     fun build(): ByteArray {
+        val out = java.io.ByteArrayOutputStream(metadata.size + codeLength + 0x1000)
+        writeTo(out)
+        return out.toByteArray()
+    }
+
+    /**
+     * Grava o PE direto em [sink]. Todos os RVAs sao calculados antes, entao nada
+     * de imagem inteira no heap: so os cabecalhos (alguns KB) sao montados em
+     * memoria, o codigo e os heaps de metadata vao do buffer deles para o arquivo.
+     */
+    fun writeTo(sink: java.io.OutputStream) {
         // A tabela de import tem uma entrada so, _CorDllMain do mscoree.
         val importStub = buildImports()
 
-        val textContent = ByteBuffer(metadata.size + 0x400)
+        val cliRva = TEXT_RVA
+        val metadataRva = CODE_RVA + align(codeLength, 4)
+        val importsRva = metadataRva + align(metadata.size, 4)
+        val imports = importStub.build(importsRva)
+        val textSize = importsRva + imports.bytes.size - TEXT_RVA
+
+        val cli = ByteBuffer(CLI_HEADER_SIZE)
         // O cabecalho CLI vem primeiro no .text, como o Cecil grava.
-        val cliRva = TEXT_RVA + textContent.size
-        textContent.u32(CLI_HEADER_SIZE)
-        textContent.u16(2)
-        textContent.u16(5)
-        val metadataDirAt = textContent.size
-        textContent.u32(0)
-        textContent.u32(metadata.size)
-        textContent.u32(CLI_FLAGS)
-        textContent.u32(entryPointToken)
+        cli.u32(CLI_HEADER_SIZE)
+        cli.u16(2)
+        cli.u16(5)
+        cli.u32(metadataRva)
+        cli.u32(metadata.size)
+        cli.u32(CLI_FLAGS)
+        cli.u32(entryPointToken)
         // Resources, StrongNameSignature, CodeManagerTable, VTableFixups,
         // ExportAddressTableJumps, ManagedNativeHeader: todos vazios.
-        textContent.zeros(48)
-
-        check(TEXT_RVA + textContent.size == CODE_RVA) {
-            "cabecalho CLI saiu com ${textContent.size} bytes; CODE_RVA nao bate"
+        cli.zeros(48)
+        check(TEXT_RVA + cli.size == CODE_RVA) {
+            "cabecalho CLI saiu com ${cli.size} bytes; CODE_RVA nao bate"
         }
-        textContent.bytes(code)
-        textContent.align(4)
 
-        val metadataRva = TEXT_RVA + textContent.size
-        textContent.bytes(metadata)
-        textContent.align(4)
-
-        val importsRva = TEXT_RVA + textContent.size
-        val imports = importStub.build(importsRva)
-        textContent.bytes(imports.bytes)
-
-        val raw = textContent.toByteArray()
-        // Preenche o ponteiro de metadata agora que o RVA e conhecido.
-        writeU32(raw, metadataDirAt, metadataRva)
-
-        val textSize = raw.size
         val relocRva = align(TEXT_RVA + textSize, SECTION_ALIGNMENT)
         val reloc = buildReloc(imports.stubFixupRva)
 
@@ -95,22 +98,30 @@ class PeWriter(
         val relocFileSize = align(reloc.size, FILE_ALIGNMENT)
         val imageSize = align(relocRva + reloc.size, SECTION_ALIGNMENT)
 
-        val out = ByteBuffer(relocFileOffset + relocFileSize)
-        writeDosHeader(out)
+        val head = ByteBuffer(headerSize)
+        writeDosHeader(head)
         writeCoffAndOptional(
-            out,
+            head,
             textRva = TEXT_RVA, textSize = textSize, textFileOffset = textFileOffset,
             relocRva = relocRva, relocSize = reloc.size, relocFileOffset = relocFileOffset,
             imageSize = imageSize, headerSize = headerSize,
             cliRva = cliRva, importsRva = importsRva,
             importDirSize = imports.directorySize, iatRva = imports.iatRva
         )
-        out.zeros(textFileOffset - out.size)
-        out.bytes(raw)
-        out.zeros(textFileOffset + textFileSize - out.size)
-        out.bytes(reloc)
-        out.zeros(relocFileOffset + relocFileSize - out.size)
-        return out.toByteArray()
+        head.zeros(textFileOffset - head.size)
+
+        val out = java.io.BufferedOutputStream(sink, 1 shl 16)
+        out.write(head.toByteArray())
+        out.write(cli.toByteArray())
+        out.write(code, 0, codeLength)
+        MetadataImage.writeZeros(out, align(codeLength, 4) - codeLength)
+        metadata.writeTo(out)
+        MetadataImage.writeZeros(out, align(metadata.size, 4) - metadata.size)
+        out.write(imports.bytes)
+        MetadataImage.writeZeros(out, textFileSize - textSize)
+        out.write(reloc)
+        MetadataImage.writeZeros(out, relocFileSize - reloc.size)
+        out.flush()
     }
 
     private fun writeU32(data: ByteArray, at: Int, value: Int) {

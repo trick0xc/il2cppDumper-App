@@ -18,7 +18,20 @@ object MetadataRoot {
         userStrings: UserStringHeap,
         guids: GuidHeap,
         blobs: BlobHeap
-    ): ByteArray {
+    ): ByteArray = prepare(tables, strings, userStrings, guids, blobs).toByteArray()
+
+    /**
+     * Monta o cabecalho e aponta para os heaps sem copia-los: a imagem so e
+     * materializada quando [MetadataImage.writeTo] grava no arquivo. Num
+     * Assembly-CSharp de 80 MB isso evita duas copias inteiras no heap.
+     */
+    fun prepare(
+        tables: TableSet,
+        strings: StringHeap,
+        userStrings: UserStringHeap,
+        guids: GuidHeap,
+        blobs: BlobHeap
+    ): MetadataImage {
         // O tamanho do heap decide a largura do indice nas tabelas, entao tem
         // que ser resolvido antes de gravar a stream #~.
         var heapSizes = 0
@@ -27,23 +40,19 @@ object MetadataRoot {
         if (blobs.size >= 0x10000) heapSizes = heapSizes or 0x04
 
         val tableBytes = tables.write(heapSizes)
-        val stringBytes = strings.toByteArray()
-        val userStringBytes = userStrings.toByteArray()
-        val guidBytes = guids.toByteArray()
-        val blobBytes = blobs.toByteArray()
 
-        val streams = mutableListOf<Pair<String, ByteArray>>()
-        streams += "#~" to pad4(tableBytes)
-        streams += "#Strings" to pad4(stringBytes)
-        if (!userStrings.isEmpty) streams += "#US" to pad4(userStringBytes)
-        if (guidBytes.isNotEmpty()) streams += "#GUID" to guidBytes
-        streams += "#Blob" to pad4(blobBytes)
+        val streams = mutableListOf<Pair<String, MetadataImage.Chunk>>()
+        streams += "#~" to MetadataImage.Chunk(tableBytes, tableBytes.size, align4(tableBytes.size))
+        streams += "#Strings" to strings.chunk(align4(strings.size))
+        if (!userStrings.isEmpty) streams += "#US" to userStrings.chunk(align4(userStrings.size))
+        if (guids.size > 0) streams += "#GUID" to guids.chunk(guids.size)
+        streams += "#Blob" to blobs.chunk(align4(blobs.size))
 
         val versionBytes = versionField()
         var headerSize = 16 + versionBytes.size + 4
         for ((name, _) in streams) headerSize += 8 + align4(name.length + 1)
 
-        val out = ByteBuffer(headerSize + tableBytes.size + stringBytes.size + blobBytes.size + 64)
+        val out = ByteBuffer(headerSize)
         out.u32(SIGNATURE)
         out.u16(1)
         out.u16(1)
@@ -56,7 +65,7 @@ object MetadataRoot {
         var offset = headerSize
         for ((name, body) in streams) {
             out.u32(offset)
-            out.u32(body.size)
+            out.u32(body.padded)
             val raw = name.toByteArray(Charsets.US_ASCII)
             out.bytes(raw)
             out.u8(0)
@@ -65,22 +74,48 @@ object MetadataRoot {
                 out.u8(0)
                 written++
             }
-            offset += body.size
+            offset += body.padded
         }
         check(out.size == headerSize) { "cabecalho de metadata saiu com ${out.size}, esperado $headerSize" }
-        for ((_, body) in streams) out.bytes(body)
-        return out.toByteArray()
+        return MetadataImage(out.toByteArray(), streams.map { it.second })
     }
 
     private fun align4(value: Int) = (value + 3) and 3.inv()
 
-    private fun pad4(value: ByteArray): ByteArray {
-        val padded = align4(value.size)
-        return if (padded == value.size) value else value.copyOf(padded)
-    }
-
     private fun versionField(): ByteArray {
         val raw = VERSION.toByteArray(Charsets.US_ASCII)
         return raw.copyOf(align4(raw.size + 1))
+    }
+}
+
+/** A regiao de metadata pronta para gravar: cabecalho mais pedacos sem copia. */
+class MetadataImage(private val header: ByteArray, private val chunks: List<Chunk>) {
+
+    /** [length] bytes validos de [bytes], completados com zero ate [padded]. */
+    class Chunk(val bytes: ByteArray, val length: Int, val padded: Int)
+
+    val size: Int = header.size + chunks.sumOf { it.padded }
+
+    fun writeTo(out: java.io.OutputStream) {
+        out.write(header)
+        for (chunk in chunks) {
+            out.write(chunk.bytes, 0, chunk.length)
+            writeZeros(out, chunk.padded - chunk.length)
+        }
+    }
+
+    fun toByteArray(): ByteArray {
+        val out = java.io.ByteArrayOutputStream(size)
+        writeTo(out)
+        return out.toByteArray()
+    }
+
+    companion object {
+        fun of(bytes: ByteArray) = MetadataImage(bytes, emptyList())
+
+        internal fun writeZeros(out: java.io.OutputStream, count: Int) {
+            if (count <= 0) return
+            out.write(ByteArray(count))
+        }
     }
 }

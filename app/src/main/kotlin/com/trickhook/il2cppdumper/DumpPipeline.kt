@@ -160,12 +160,21 @@ object DumpPipeline {
         var total = 0L
         var count = 0
         val used = HashSet<String>()
-        writer.forEachAssembly { name, bytes ->
-            checkCancelled()
-            File(dir, safeFileName(name, used)).writeBytes(bytes)
-            total += bytes.size
-            count++
-        }
+        val files = HashMap<String, File>()
+        writer.writeAssemblies(
+            open = { name ->
+                checkCancelled()
+                val file = File(dir, safeFileName(name, used))
+                files[name] = file
+                count++
+                CancellableOutputStream(file.outputStream(), checkCancelled)
+            },
+            discard = { name ->
+                files[name]?.delete()
+                count--
+            }
+        )
+        total = files.values.sumOf { if (it.isFile) it.length() else 0L }
         val seconds = (System.currentTimeMillis() - started) / 1000.0
         onLog("DummyDll  $count assemblies  $total bytes  ${"%.1f".format(seconds)}s")
         if (writer.skippedAssemblies.isNotEmpty()) {
