@@ -33,7 +33,7 @@ object MetadataRoot {
         val blobBytes = blobs.toByteArray()
 
         val streams = mutableListOf<Pair<String, ByteArray>>()
-        streams += "#~" to tableBytes
+        streams += "#~" to pad4(tableBytes)
         streams += "#Strings" to pad4(stringBytes)
         if (!userStrings.isEmpty) streams += "#US" to pad4(userStringBytes)
         if (guidBytes.isNotEmpty()) streams += "#GUID" to guidBytes

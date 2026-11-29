@@ -76,6 +76,17 @@ interface ByteSource : Closeable {
     override fun close() {}
 }
 
+/**
+ * Narrows a file offset to the `Int` a single array or mapping can address. A
+ * negative or >= 2 GB offset (typically a garbage 64-bit pointer) must throw instead
+ * of wrapping to a small, plausible-looking offset and reading the wrong bytes.
+ */
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun Long.index(): Int {
+    if (this ushr 31 != 0L) throw IndexOutOfBoundsException("offset 0x${toString(16)} fora do arquivo")
+    return toInt()
+}
+
 class ArrayByteSource(private val data: ByteArray) : ByteSource {
 
     override val array: ByteArray get() = data
@@ -84,15 +95,15 @@ class ArrayByteSource(private val data: ByteArray) : ByteSource {
 
     override val describe: String get() = "heap array, ${data.size} bytes"
 
-    override fun byteAt(offset: Long): Byte = data[offset.toInt()]
+    override fun byteAt(offset: Long): Byte = data[offset.index()]
 
     override fun int16At(offset: Long): Short {
-        val p = offset.toInt()
+        val p = offset.index()
         return ((data[p].toInt() and 0xFF) or ((data[p + 1].toInt() and 0xFF) shl 8)).toShort()
     }
 
     override fun int32At(offset: Long): Int {
-        val p = offset.toInt()
+        val p = offset.index()
         return (data[p].toInt() and 0xFF) or
             ((data[p + 1].toInt() and 0xFF) shl 8) or
             ((data[p + 2].toInt() and 0xFF) shl 16) or
@@ -103,11 +114,11 @@ class ArrayByteSource(private val data: ByteArray) : ByteSource {
         (int32At(offset).toLong() and 0xFFFFFFFFL) or (int32At(offset + 4).toLong() shl 32)
 
     override fun putByte(offset: Long, value: Byte) {
-        data[offset.toInt()] = value
+        data[offset.index()] = value
     }
 
     override fun putInt32(offset: Long, value: Int) {
-        val p = offset.toInt()
+        val p = offset.index()
         data[p] = (value and 0xFF).toByte()
         data[p + 1] = ((value ushr 8) and 0xFF).toByte()
         data[p + 2] = ((value ushr 16) and 0xFF).toByte()
@@ -115,20 +126,20 @@ class ArrayByteSource(private val data: ByteArray) : ByteSource {
     }
 
     override fun copyOut(offset: Long, dest: ByteArray, destOffset: Int, length: Int) {
-        System.arraycopy(data, offset.toInt(), dest, destOffset, length)
+        System.arraycopy(data, offset.index(), dest, destOffset, length)
     }
 
     override fun copyIn(offset: Long, src: ByteArray, srcOffset: Int, length: Int) {
-        System.arraycopy(src, srcOffset, data, offset.toInt(), length)
+        System.arraycopy(src, srcOffset, data, offset.index(), length)
     }
 
     override fun slice(offset: Long, length: Int): ByteArray {
-        val from = offset.toInt()
+        val from = offset.index()
         return data.copyOfRange(from, from + length)
     }
 
     override fun stringAt(offset: Long, length: Int): String =
-        if (length <= 0) "" else String(data, offset.toInt(), length, Charsets.UTF_8)
+        if (length <= 0) "" else String(data, offset.index(), length, Charsets.UTF_8)
 }
 
 class MappedByteSource private constructor(
@@ -141,24 +152,24 @@ class MappedByteSource private constructor(
 
     override val describe: String get() = "$name mapped $mode, $size bytes"
 
-    override fun byteAt(offset: Long): Byte = buffer.get(offset.toInt())
+    override fun byteAt(offset: Long): Byte = buffer.get(offset.index())
 
-    override fun int16At(offset: Long): Short = buffer.getShort(offset.toInt())
+    override fun int16At(offset: Long): Short = buffer.getShort(offset.index())
 
-    override fun int32At(offset: Long): Int = buffer.getInt(offset.toInt())
+    override fun int32At(offset: Long): Int = buffer.getInt(offset.index())
 
-    override fun int64At(offset: Long): Long = buffer.getLong(offset.toInt())
+    override fun int64At(offset: Long): Long = buffer.getLong(offset.index())
 
     override fun putByte(offset: Long, value: Byte) {
-        buffer.put(offset.toInt(), value)
+        buffer.put(offset.index(), value)
     }
 
     override fun putInt32(offset: Long, value: Int) {
-        buffer.putInt(offset.toInt(), value)
+        buffer.putInt(offset.index(), value)
     }
 
     override fun putInt64(offset: Long, value: Long) {
-        buffer.putLong(offset.toInt(), value)
+        buffer.putLong(offset.index(), value)
     }
 
     // The bulk moves are the only places that need the buffer's cursor. They are
@@ -166,14 +177,14 @@ class MappedByteSource private constructor(
     // used from more than one thread.
     override fun copyOut(offset: Long, dest: ByteArray, destOffset: Int, length: Int) {
         synchronized(buffer) {
-            buffer.position(offset.toInt())
+            buffer.position(offset.index())
             buffer.get(dest, destOffset, length)
         }
     }
 
     override fun copyIn(offset: Long, src: ByteArray, srcOffset: Int, length: Int) {
         synchronized(buffer) {
-            buffer.position(offset.toInt())
+            buffer.position(offset.index())
             buffer.put(src, srcOffset, length)
         }
     }

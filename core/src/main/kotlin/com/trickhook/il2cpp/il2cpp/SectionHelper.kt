@@ -94,11 +94,9 @@ class SectionHelper(
     private fun findCodeRegistrationOld(): Long {
         val exact = scanCodeRegistrationOld(methodCount.toLong(), methodCount.toLong())
         if (exact != 0L) return exact
-        // Il2CppCodeRegistration.methodPointersCount does not have to equal the
-        // number of methods in the metadata: a build whose linker dropped
-        // unreferenced method bodies registers fewer. Call of Duty Mobile
-        // registers 470.836 pointers for 477.894 metadata methods, and insisting
-        // on equality finds nothing at all. So fall back to any smaller count
+        // methodCount already counts only methods with a body (methodIndex >= 0),
+        // which is what methodPointersCount registers. If that still does not
+        // match exactly (a build whose linker dropped more bodies), fall back to any smaller count
         // whose table really is that many pointers all landing in executable
         // sections, which is not something that happens by accident, and say in
         // the log that the numbers disagree.

@@ -9,10 +9,10 @@ import kotlin.test.assertTrue
 
 class ProtectorInPlaceTest {
 
-    private val arm32 = File("C:/Users/danie/Desktop/dump/libil2cpp.so")
-    private val arm32Dump = File("C:/Users/danie/Desktop/dump/libil2cpp_memdump.so")
-    private val arm64 = File("C:/Users/danie/Desktop/dump/arm64/libil2cpp.so")
-    private val arm64Dump = File("C:/Users/danie/Desktop/dump/arm64/libil2cpp_memdump.so")
+    private val arm32 = File(TestData.path("libil2cpp.so"))
+    private val arm32Dump = File(TestData.path("libil2cpp_memdump.so"))
+    private val arm64 = File(TestData.path("arm64/libil2cpp.so"))
+    private val arm64Dump = File(TestData.path("arm64/libil2cpp_memdump.so"))
 
     private fun check(library: File, memoryDump: File, label: String) {
         val copied = FFProtector.tryUnpack(library.readBytes(), inPlace = false)

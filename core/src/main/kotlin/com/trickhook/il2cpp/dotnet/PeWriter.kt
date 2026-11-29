@@ -277,7 +277,7 @@ class PeWriter(
     private fun buildImports() = ImportBuilder()
 
     private fun buildReloc(fixupRva: Int): ByteArray {
-        val page = fixupRva and 0x1000.inv()
+        val page = fixupRva and 0xFFF.inv()
         val b = ByteBuffer(16)
         b.u32(page)
         b.u32(12)

@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
 
 class VariantTest {
 
-    private val root = File("C:/Users/danie/Desktop/dump/variants")
+    private val root = File(TestData.path("variants"))
 
     private fun run(tag: String) {
         val dir = File(root, tag)

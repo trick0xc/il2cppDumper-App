@@ -11,15 +11,22 @@ import java.io.ByteArrayOutputStream
  */
 class ByteBuffer(initial: Int = 64) {
 
+    private companion object {
+        const val MAX_CAPACITY = Int.MAX_VALUE.toLong() - 8
+    }
+
     private var data = ByteArray(initial)
     var size: Int = 0
         private set
 
     private fun ensure(extra: Int) {
         if (size + extra <= data.size) return
-        var capacity = maxOf(data.size * 2, 64)
-        while (capacity < size + extra) capacity *= 2
-        data = data.copyOf(capacity)
+        val needed = size.toLong() + extra
+        check(needed <= MAX_CAPACITY) { "buffer de metadata passaria de 2 GB" }
+        // Em Long: dobrar um Int perto de 1 GB estoura e o laco nunca termina.
+        var capacity = maxOf(data.size.toLong() * 2, 64L)
+        while (capacity < needed) capacity *= 2
+        data = data.copyOf(minOf(capacity, MAX_CAPACITY).toInt())
     }
 
     fun u8(value: Int) {

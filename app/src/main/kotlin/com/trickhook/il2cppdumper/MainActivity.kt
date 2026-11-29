@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material.icons.Icons
@@ -67,7 +65,7 @@ class MainActivity : ComponentActivity() {
 fun DumperScreen(model: DumperViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) { model.scan() }
+    LaunchedEffect(Unit) { model.scanIfNeeded() }
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -133,6 +131,9 @@ private fun TargetList(state: DumperState, onPick: (Il2CppTarget) -> Unit, onRes
     ) {
         Text("${state.targets.size} apps IL2CPP", style = MaterialTheme.typography.titleMedium)
         OutlinedButton(onClick = onRescan) { Text("Reescanear") }
+    }
+    if (state.scanError.isNotEmpty()) {
+        Text(state.scanError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
     Spacer(Modifier.height(12.dp))
     if (state.targets.isEmpty()) {
@@ -202,13 +203,18 @@ private fun RunPanel(state: DumperState, onCancel: () -> Unit, onBack: () -> Uni
         Spacer(Modifier.height(8.dp))
         if (state.running) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(16.dp))
-        Column(
+        val listState = rememberLazyListState()
+        // Acompanha a ultima linha enquanto o dump roda.
+        LaunchedEffect(state.log.size) {
+            if (state.log.isNotEmpty()) listState.scrollToItem(state.log.size - 1)
+        }
+        LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
         ) {
-            state.log.forEach { line ->
+            items(state.log) { line ->
                 Text(
                     line,
                     fontSize = 11.sp,
@@ -218,7 +224,12 @@ private fun RunPanel(state: DumperState, onCancel: () -> Unit, onBack: () -> Uni
             }
         }
         Spacer(Modifier.height(12.dp))
-        if (state.running) OutlinedButton(onClick = onCancel) { Text("Cancelar") }
-        else OutlinedButton(onClick = onBack) { Text("Voltar") }
+        if (state.running) {
+            OutlinedButton(onClick = onCancel, enabled = !state.cancelling) {
+                Text(if (state.cancelling) "Cancelando..." else "Cancelar")
+            }
+        } else {
+            OutlinedButton(onClick = onBack) { Text("Voltar") }
+        }
     }
 }

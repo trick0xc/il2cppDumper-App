@@ -60,6 +60,16 @@ object SourceProtector {
 
     private const val MAX_DESCRIPTORS = 16
 
+    /**
+     * The descriptor is a table: only entry 0 carries [MAGIC] in its first dword.
+     * The number of entries sits at +0x18C and entries are 0x30 bytes apart, with the
+     * same name/offset/size/CRC fields as entry 0. Call of Duty Mobile has three
+     * (`.rodata`, `.text`, `il2cpp`); scanning for more magics finds only the first.
+     */
+    private const val ENTRY_COUNT_FIELD = 0x18CL
+    private const val ENTRY_STRIDE = 0x30L
+    private const val MAX_TABLE_ENTRIES = 8
+
     /** One protected section and what became of it. */
     class Section(
         val name: String,
@@ -106,6 +116,16 @@ object SourceProtector {
             // the buffer it is given, so only the first one can be driven through it.
             // The others are recorded, not guessed at: reporting a section as
             // unrecovered is correct, quietly reading its ciphertext is not.
+            if (candidate.tableEntry > 0) {
+                // FFProtector only drives entry 0, with Free Fire's parameters. The
+                // other entries are real encrypted sections; report them so their
+                // bytes are refused instead of read as plaintext.
+                sections += candidate.asUnattempted(
+                    "entrada ${candidate.tableEntry} da tabela do descritor; " +
+                        "este desempacotador ainda nao decifra entradas adicionais"
+                )
+                continue
+            }
             if (unpackedOne || !enabled) {
                 sections += candidate.asUnattempted(
                     if (enabled) {
@@ -145,7 +165,10 @@ object SourceProtector {
             val descriptorAt = if (candidate.filePosition + DESCRIPTOR_TAIL <= length) {
                 candidate.filePosition
             } else {
-                source.copyOut(candidate.filePosition, buffer, 0, DESCRIPTOR_TAIL.toInt())
+                // Clamp: a descriptor within 0x200 bytes of the end of the file only
+                // has that many bytes to copy.
+                val tail = minOf(DESCRIPTOR_TAIL, source.size - candidate.filePosition).toInt()
+                source.copyOut(candidate.filePosition, buffer, 0, tail)
                 0L
             }
 
@@ -159,7 +182,9 @@ object SourceProtector {
                 sections += candidate.asUnattempted("FFProtector nao validou este descritor")
                 continue
             }
-            if (result.unpacked) {
+            // Only write back a section whose CRC32 closed. A failed attempt would
+            // replace ciphertext with confident-looking wrong plaintext.
+            if (result.unpacked && result.checksumVerified) {
                 source.copyIn(
                     descriptor.offset,
                     buffer,
@@ -194,7 +219,9 @@ object SourceProtector {
         val filePosition: Long,
         val start: Long,
         val endExclusive: Long,
-        val checksum: Long
+        val checksum: Long,
+        /** 0 for the entry that carries the magic, 1.. for the entries after it. */
+        val tableEntry: Int = 0
     ) {
         fun asUnattempted(note: String) = Section(
             name = name,
@@ -224,12 +251,36 @@ object SourceProtector {
             if (offset == 0L || size == 0L || offset + size > source.size) continue
             if (!seen.add(offset)) continue
             out += Candidate(name, position, offset, offset + size, source.uint32At(position + CHECKSUM_FIELD))
+            out += tableEntries(source, position, seen)
+        }
+        return out
+    }
+
+    /**
+     * Entries 1.. of the descriptor table at [table]. Every field is checked the way
+     * entry 0 is (printable name, offset and size inside the file, no duplicate
+     * offset), so a table whose count field holds something else yields nothing.
+     */
+    private fun tableEntries(source: ByteSource, table: Long, seen: HashSet<Long>): List<Candidate> {
+        if (table + ENTRY_COUNT_FIELD + 4 > source.size) return emptyList()
+        val count = source.uint32At(table + ENTRY_COUNT_FIELD)
+        if (count < 2 || count > MAX_TABLE_ENTRIES) return emptyList()
+        val out = ArrayList<Candidate>()
+        for (i in 1 until count.toInt()) {
+            val entry = table + ENTRY_STRIDE * i
+            if (entry + DESCRIPTOR_MIN_SIZE > table + ENTRY_COUNT_FIELD) break
+            val name = sectionName(source, entry + NAME_FIELD, requireDot = false) ?: continue
+            val offset = source.uint32At(entry + OFFSET_FIELD)
+            val size = source.uint32At(entry + SIZE_FIELD)
+            if (offset == 0L || size == 0L || offset + size > source.size) continue
+            if (!seen.add(offset)) continue
+            out += Candidate(name, entry, offset, offset + size, source.uint32At(entry + CHECKSUM_FIELD), tableEntry = i)
         }
         return out
     }
 
     /** The descriptor's section name: up to 16 printable ASCII bytes starting with a dot. */
-    private fun sectionName(source: ByteSource, at: Long): String? {
+    private fun sectionName(source: ByteSource, at: Long, requireDot: Boolean = true): String? {
         val builder = StringBuilder()
         for (k in 0 until MAX_NAME_LENGTH) {
             val index = at + k
@@ -239,7 +290,7 @@ object SourceProtector {
             if (b < 0x20 || b > 0x7E) return null
             builder.append(b.toChar())
         }
-        if (builder.length < 2 || builder[0] != '.') return null
+        if (builder.length < 2 || (requireDot && builder[0] != '.')) return null
         return builder.toString()
     }
 

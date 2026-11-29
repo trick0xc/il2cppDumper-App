@@ -193,9 +193,9 @@ class ExecutorTest {
     private data class DumpEntry(val namespace: String, val declaration: String, val simpleChain: String)
 
     private companion object {
-        const val BINARY_PATH = "C:/Users/danie/Desktop/dump/arm64/libil2cpp.so"
-        const val METADATA_PATH = "C:/Users/danie/Desktop/dump/arm64/global-metadata.dat"
-        const val REFERENCE_DUMP_PATH = "C:/Users/danie/Desktop/dump/split/dump.cs"
+        val BINARY_PATH = TestData.path("arm64/libil2cpp.so")
+        val METADATA_PATH = TestData.path("arm64/global-metadata.dat")
+        val REFERENCE_DUMP_PATH = TestData.path("split/dump.cs")
         const val SAMPLE_STRIDE = 97
 
         val REFERENCE_DUMP_LOCALE: Locale = Locale.forLanguageTag("pt-BR")

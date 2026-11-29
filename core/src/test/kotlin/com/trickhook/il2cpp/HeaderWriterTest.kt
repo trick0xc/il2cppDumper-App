@@ -19,9 +19,9 @@ import kotlin.test.assertTrue
 
 class HeaderWriterTest {
 
-    private val libraryFile = File("C:/Users/danie/Desktop/dump/arm64/libil2cpp.so")
-    private val metadataFile = File("C:/Users/danie/Desktop/dump/arm64/global-metadata.dat")
-    private val referenceFile = File("C:/Users/danie/Desktop/dump/split/il2cpp.h")
+    private val libraryFile = File(TestData.path("arm64/libil2cpp.so"))
+    private val metadataFile = File(TestData.path("arm64/global-metadata.dat"))
+    private val referenceFile = File(TestData.path("split/il2cpp.h"))
 
     @Test
     fun matchesReferenceHeader() {

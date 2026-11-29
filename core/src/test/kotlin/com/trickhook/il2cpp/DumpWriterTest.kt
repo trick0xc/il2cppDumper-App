@@ -136,8 +136,8 @@ class DumpWriterTest {
 
     private companion object {
         val REFERENCE_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
-        const val LIBRARY = "C:/Users/danie/Desktop/dump/arm64/libil2cpp.so"
-        const val METADATA = "C:/Users/danie/Desktop/dump/arm64/global-metadata.dat"
-        const val REFERENCE = "C:/Users/danie/Desktop/dump/split/dump.cs"
+        val LIBRARY = TestData.path("arm64/libil2cpp.so")
+        val METADATA = TestData.path("arm64/global-metadata.dat")
+        val REFERENCE = TestData.path("split/dump.cs")
     }
 }

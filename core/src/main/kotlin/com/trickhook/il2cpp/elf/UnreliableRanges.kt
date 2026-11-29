@@ -52,11 +52,18 @@ class UnreliableRanges(val regions: List<UnreliableRegion>) {
             reason: String,
             windowSize: Long = 0x4000L,
             slotStride: Long = 0x10000L,
-            firstWindowPhase: Long = 0x2000L
+            firstWindowPhase: Long = 0x2000L,
+            smallSectionLimit: Long = 0x100000L
         ): UnreliableRanges {
             if (sectionEnd <= sectionStart) return NONE
             val regions = ArrayList<UnreliableRegion>()
             var at = (sectionStart and 0xFFFL.inv()) + firstWindowPhase
+            // A section under smallSectionLimit is XOR'd from its first window to its
+            // end with no gaps (FFProtector's small-section path), so the whole span
+            // is ciphertext, not just the 16 KB windows.
+            if (sectionEnd - sectionStart < smallSectionLimit) {
+                return if (at < sectionEnd) UnreliableRanges(listOf(UnreliableRegion(at, sectionEnd, reason))) else NONE
+            }
             while (at < sectionEnd) {
                 val next = at + slotStride
                 // The last window of the section is not clipped to windowSize.

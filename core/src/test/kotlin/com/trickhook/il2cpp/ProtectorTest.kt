@@ -25,8 +25,8 @@ class ProtectorTest {
 
     private val arm32 = Expectation(
         label = "arm32",
-        packedPath = "C:/Users/danie/Desktop/dump/libil2cpp.so",
-        memdumpPath = "C:/Users/danie/Desktop/dump/libil2cpp_memdump.so",
+        packedPath = TestData.path("libil2cpp.so"),
+        memdumpPath = TestData.path("libil2cpp_memdump.so"),
         filePosition = 0xa766c10L,
         offset = 0xc0b7a8L,
         virtualAddress = 0xc0b7a8L,
@@ -39,8 +39,8 @@ class ProtectorTest {
 
     private val arm64 = Expectation(
         label = "arm64",
-        packedPath = "C:/Users/danie/Desktop/dump/arm64/libil2cpp.so",
-        memdumpPath = "C:/Users/danie/Desktop/dump/arm64/libil2cpp_memdump.so",
+        packedPath = TestData.path("arm64/libil2cpp.so"),
+        memdumpPath = TestData.path("arm64/libil2cpp_memdump.so"),
         filePosition = 0xaf73710L,
         offset = 0x194a210L,
         virtualAddress = 0x194a210L,
@@ -85,8 +85,9 @@ class ProtectorTest {
     private fun skipUnlessPresent(vararg files: File): Boolean {
         val missing = files.filterNot { it.isFile }
         if (missing.isEmpty()) return false
-        println("SKIPPED, test data absent: ${missing.joinToString { it.path }}")
-        return true
+        // Abortar em vez de retornar: um teste que sai em silencio aparece como verde
+        // sem ter checado nada.
+        throw org.opentest4j.TestAbortedException("dados de teste ausentes: ${missing.joinToString { it.path }}")
     }
 
     private fun verifyMemoryDumpIsLeftAlone(expected: Expectation) {
