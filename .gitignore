@@ -11,3 +11,6 @@ captures/
 # Saida de build do validador de DLL
 tools/**/bin/
 tools/**/obj/
+
+# Copias de trabalho locais do Claude Code
+.claude/
