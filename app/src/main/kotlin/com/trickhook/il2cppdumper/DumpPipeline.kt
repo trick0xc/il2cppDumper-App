@@ -18,6 +18,32 @@ import java.io.FilterOutputStream
 import java.io.OutputStream
 import java.io.OutputStreamWriter
 
+/** Quais arquivos gerar. */
+data class DumpOutputs(
+    val dumpCs: Boolean = true,
+    val script: Boolean = true,
+    val header: Boolean = true,
+    val dummyDll: Boolean = true
+)
+
+/**
+ * O que ficou carregado depois do dump, para as ferramentas de analise. Segura os
+ * dois mapeamentos e o grafo do metadata; feche quando a tela de analise sair.
+ */
+class DumpSession(
+    val target: Il2CppTarget,
+    val outputDir: File,
+    val elf: ElfImage,
+    val metadata: Metadata,
+    val binary: Il2CppBinary,
+    val executor: Il2CppExecutor,
+    private val sources: List<ByteSource?>
+) : java.io.Closeable {
+    override fun close() {
+        for (source in sources) runCatching { source?.close() }
+    }
+}
+
 object DumpPipeline {
 
     private const val BUFFER = 1 shl 20
@@ -30,13 +56,20 @@ object DumpPipeline {
         onLog: (String) -> Unit,
         dummyDllAttributes: ByteArray? = null,
         /** Lanca se o usuario cancelou; chamado entre etapas e a cada ~1 MB escrito. */
-        checkCancelled: () -> Unit = {}
-    ) {
+        checkCancelled: () -> Unit = {},
+        outputs: DumpOutputs = DumpOutputs(),
+        /**
+         * true: devolve a sessao aberta (ELF, metadata, binario) para a analise de
+         * codigo usar sem carregar tudo de novo; quem recebe tem que fechar.
+         */
+        keepSession: Boolean = false
+    ): DumpSession? {
         outputDir.mkdirs()
         val stage: (String) -> Unit = { checkCancelled(); onStage(it) }
         val started = System.currentTimeMillis()
         var library: ByteSource? = null
         var metadataSource: ByteSource? = null
+        var kept: DumpSession? = null
         try {
             stage("Preparando a biblioteca")
             onLog("host IL2CPP: ${target.libraryName} - ${target.libraryReason}")
@@ -115,19 +148,36 @@ object DumpPipeline {
             binary.integrity.lines().forEach(onLog)
             val executor = Il2CppExecutor(metadata, binary)
 
-            write(outputDir, "dump.cs", stage, onLog, checkCancelled) { DumpWriter(executor, DumpOptions()).write(it) }
-            write(outputDir, "script.json", stage, onLog, checkCancelled) { ScriptWriter(executor).writeScript(it) }
-            write(outputDir, "stringliteral.json", stage, onLog, checkCancelled) { ScriptWriter(executor).writeStringLiterals(it) }
-            write(outputDir, "il2cpp.h", stage, onLog, checkCancelled) { HeaderWriter(executor).write(it) }
+            if (outputs.dumpCs) {
+                write(outputDir, "dump.cs", stage, onLog, checkCancelled) { DumpWriter(executor, DumpOptions()).write(it) }
+            }
+            if (outputs.script) {
+                write(outputDir, "script.json", stage, onLog, checkCancelled) { ScriptWriter(executor).writeScript(it) }
+                write(outputDir, "stringliteral.json", stage, onLog, checkCancelled) {
+                    ScriptWriter(executor).writeStringLiterals(it)
+                }
+            }
+            if (outputs.header) {
+                write(outputDir, "il2cpp.h", stage, onLog, checkCancelled) { HeaderWriter(executor).write(it) }
+            }
+            if (outputs.dummyDll) {
+                writeDummyDll(outputDir, executor, dummyDllAttributes, stage, onLog, checkCancelled)
+            }
 
-            writeDummyDll(outputDir, executor, dummyDllAttributes, stage, onLog, checkCancelled)
-
-            stage("Concluido")
             onLog("Total ${(System.currentTimeMillis() - started) / 1000}s")
             onLog(outputDir.absolutePath)
+            // Concluido antes de criar a sessao: o stage checa o cancelamento, e uma
+            // excecao depois de criada a sessao deixaria os mapeamentos abertos.
+            stage("Concluido")
+            if (keepSession) {
+                kept = DumpSession(target, outputDir, elf, metadata, binary, executor, listOf(library, metadataSource))
+            }
+            return kept
         } finally {
-            runCatching { library?.close() }
-            runCatching { metadataSource?.close() }
+            if (kept == null) {
+                runCatching { library?.close() }
+                runCatching { metadataSource?.close() }
+            }
         }
     }
 
