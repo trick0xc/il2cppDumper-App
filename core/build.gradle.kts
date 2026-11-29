@@ -11,6 +11,7 @@ repositories {
 }
 
 dependencies {
+    implementation("org.tukaani:xz:1.9")
     testImplementation(kotlin("test"))
 }
 
