@@ -8,6 +8,9 @@ import com.trickhook.il2cpp.arm64.ListingWriter
 import com.trickhook.il2cpp.arm64.MethodAnalyzer
 import com.trickhook.il2cpp.arm64.MethodRef
 import com.trickhook.il2cpp.arm64.StringReference
+import com.trickhook.il2cpp.unity.AssetInventory
+import com.trickhook.il2cpp.unity.Il2CppScriptResolver
+import com.trickhook.il2cpp.unity.UnityAssetExtractor
 import java.util.Locale
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -49,6 +52,20 @@ data class ListingView(
     val note: String
 )
 
+data class AssetsState(
+    val open: Boolean = false,
+    val busy: Boolean = false,
+    val stage: String = "",
+    val unityVersion: String = "",
+    /** Classe -> quantidade de objetos no inventario. */
+    val classCounts: Map<String, Int> = emptyMap(),
+    val exportable: Set<String> = emptySet(),
+    val selected: Set<String> = emptySet(),
+    val log: List<String> = emptyList(),
+    val outputDir: String = "",
+    val listed: Boolean = false
+)
+
 data class AnalysisState(
     val open: Boolean = false,
     val busy: Boolean = false,
@@ -74,6 +91,19 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     private var session: DumpSession? = null
     private var analyzer: MethodAnalyzer? = null
     private var analysisJob: Job? = null
+
+    private val _assets = MutableStateFlow(AssetsState())
+    val assets: StateFlow<AssetsState> = _assets.asStateFlow()
+    private var extractor: UnityAssetExtractor? = null
+    private var inventory: AssetInventory? = null
+    private var assetsJob: Job? = null
+
+    /**
+     * O extrator vive entre a listagem e a exportacao (dois jobs diferentes), entao
+     * o cancelamento e um sinal proprio e nao o contexto de um dos jobs.
+     */
+    @Volatile
+    private var assetsCancelled = false
 
     private var scannedOnce = false
 
@@ -183,6 +213,120 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         _state.update {
             val next = if (it.log.size >= MAX_LOG_LINES) it.log.drop(it.log.size - MAX_LOG_LINES + 1) + line
             else it.log + line
+            it.copy(log = next)
+        }
+    }
+
+    // ---- Extracao de assets Unity ----
+
+    /** Abre a tela e lista os arquivos Unity dos APKs do alvo selecionado. */
+    fun openAssets() {
+        val target = _state.value.selected ?: return
+        if (assetsJob?.isActive == true) return
+        closeExtractor()
+        _assets.value = AssetsState(open = true, busy = true, stage = "Listando os assets", exportable = UnityAssetExtractor.EXPORTABLE_CLASSES)
+        assetsCancelled = false
+        assetsJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val app = getApplication<Application>()
+                // Com uma sessao carregada, os MonoBehaviours sem type tree saem em JSON
+                // usando os campos do metadata IL2CPP.
+                val resolver = session?.takeIf { it.target.packageName == target.packageName }
+                    ?.let { Il2CppScriptResolver(it.executor) }
+                if (resolver == null) assetLog("sem sessao IL2CPP carregada: MonoBehaviours sem type tree saem como .bin")
+                val unity = UnityAssetExtractor(
+                    cacheDir = File(app.cacheDir, "unity").apply { mkdirs() },
+                    onLog = ::assetLog,
+                    typeResolver = resolver,
+                    checkCancelled = { if (assetsCancelled) throw CancellationException("cancelado pelo usuario") }
+                )
+                extractor = unity
+                val apks = target.apks.ifEmpty { listOf(target.metadataSource) }.map { File(it) }
+                val found = unity.listFromApks(apks)
+                inventory = found
+                found.problems.take(50).forEach(::assetLog)
+                val exportable = UnityAssetExtractor.EXPORTABLE_CLASSES
+                _assets.update {
+                    it.copy(
+                        busy = false, listed = true,
+                        stage = "${found.assets.size} objetos em ${found.files.size} arquivos",
+                        unityVersion = found.unityVersion.orEmpty(),
+                        classCounts = found.classCounts,
+                        selected = found.classCounts.keys.filter { name -> name in exportable }.toSet()
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                _assets.update { it.copy(busy = false, stage = "Cancelado") }
+            } catch (noMemory: OutOfMemoryError) {
+                _assets.update { it.copy(busy = false, stage = "Sem memoria para listar os assets") }
+            } catch (error: Throwable) {
+                Log.e(TAG, "assets falhou", error)
+                assetLog(error.message ?: error.toString())
+                _assets.update { it.copy(busy = false, stage = "Falhou") }
+            }
+        }
+    }
+
+    fun toggleAssetClass(name: String) = _assets.update {
+        it.copy(selected = if (name in it.selected) it.selected - name else it.selected + name)
+    }
+
+    fun exportAssets() {
+        val target = _state.value.selected ?: return
+        val unity = extractor ?: return
+        val found = inventory ?: return
+        val filter = _assets.value.selected
+        if (filter.isEmpty() || assetsJob?.isActive == true) return
+        _assets.update { it.copy(busy = true, stage = "Exportando") }
+        assetsCancelled = false
+        assetsJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val dir = File(outputDirFor(target), "assets").apply { mkdirs() }
+                _assets.update { it.copy(outputDir = dir.absolutePath) }
+                val summary = unity.export(found, filter, dir)
+                assetLog("exportados ${summary.exported}, falharam ${summary.failed}, pulados ${summary.skipped}, ${summary.bytesWritten} bytes")
+                summary.exportedByClass.forEach { (name, n) -> assetLog("  $name: $n") }
+                summary.errors.take(30).forEach { assetLog("  erro: $it") }
+                _assets.update { it.copy(busy = false, stage = "Concluido: ${summary.exported} arquivos") }
+            } catch (cancelled: CancellationException) {
+                _assets.update { it.copy(busy = false, stage = "Cancelado") }
+            } catch (noMemory: OutOfMemoryError) {
+                _assets.update { it.copy(busy = false, stage = "Sem memoria durante a exportacao") }
+            } catch (error: Throwable) {
+                Log.e(TAG, "export falhou", error)
+                assetLog(error.message ?: error.toString())
+                _assets.update { it.copy(busy = false, stage = "Falhou") }
+            }
+        }
+    }
+
+    fun cancelAssets() {
+        assetsCancelled = true
+        assetsJob?.cancel()
+    }
+
+    fun closeAssets() {
+        assetsCancelled = true
+        val running = assetsJob
+        running?.cancel()
+        _assets.value = AssetsState()
+        // Os arquivos temporarios so somem depois que o job parou de le-los.
+        viewModelScope.launch {
+            running?.join()
+            closeExtractor()
+        }
+    }
+
+    private fun closeExtractor() {
+        runCatching { extractor?.close() }
+        extractor = null
+        inventory = null
+    }
+
+    private fun assetLog(line: String) {
+        Log.i(TAG, line)
+        _assets.update {
+            val next = if (it.log.size >= MAX_LOG_LINES) it.log.drop(it.log.size - MAX_LOG_LINES + 1) + line else it.log + line
             it.copy(log = next)
         }
     }
@@ -324,6 +468,9 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        assetsCancelled = true
+        assetsJob?.cancel()
+        closeExtractor()
         releaseSession()
         super.onCleared()
     }

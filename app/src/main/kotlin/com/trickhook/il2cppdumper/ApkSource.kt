@@ -21,7 +21,9 @@ data class Il2CppTarget(
     val libraryReason: String,
     val librarySize: Long,
     val metadataSource: String,
-    val metadataEntry: String
+    val metadataEntry: String,
+    /** O APK base e os splits; os assets Unity ficam espalhados por eles. */
+    val apks: List<String> = emptyList()
 )
 
 object ApkSource {
@@ -79,7 +81,8 @@ object ApkSource {
             libraryReason = library.reason,
             librarySize = library.size,
             metadataSource = metadata.first,
-            metadataEntry = metadata.second
+            metadataEntry = metadata.second,
+            apks = apks
         )
     }
 

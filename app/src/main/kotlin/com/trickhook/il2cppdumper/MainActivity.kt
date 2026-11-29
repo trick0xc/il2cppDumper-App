@@ -66,6 +66,7 @@ class MainActivity : ComponentActivity() {
 fun DumperScreen(model: DumperViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
     val analysis by model.analysis.collectAsStateWithLifecycle()
+    val assets by model.assets.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { model.scanIfNeeded() }
 
@@ -102,6 +103,13 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
             }
             when {
                 state.scanning -> Centered { CircularProgressIndicator() }
+                assets.open -> AssetsScreen(
+                    state = assets,
+                    onToggle = model::toggleAssetClass,
+                    onExport = model::exportAssets,
+                    onCancel = model::cancelAssets,
+                    onClose = model::closeAssets
+                )
                 analysis.open -> AnalysisScreen(
                     state = analysis,
                     onSearchMethods = model::searchMethods,
@@ -114,13 +122,17 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
                     onClose = model::closeAnalysis
                 )
                 state.running || state.log.isNotEmpty() ->
-                    RunPanel(state, onCancel = model::cancel, onBack = model::reset, onAnalyze = model::openAnalysis)
+                    RunPanel(
+                        state, onCancel = model::cancel, onBack = model::reset,
+                        onAnalyze = model::openAnalysis, onAssets = model::openAssets
+                    )
                 state.selected != null -> TargetPanel(
                     state = state,
                     onBack = model::clearSelection,
                     onRun = model::run,
                     onOutputs = model::setOutputs,
-                    onKeep = model::setKeepForAnalysis
+                    onKeep = model::setKeepForAnalysis,
+                    onAssets = model::openAssets
                 )
                 else -> TargetList(state, onPick = model::select, onRescan = model::scan)
             }
@@ -184,7 +196,8 @@ private fun TargetPanel(
     onBack: () -> Unit,
     onRun: () -> Unit,
     onOutputs: (DumpOutputs) -> Unit,
-    onKeep: (Boolean) -> Unit
+    onKeep: (Boolean) -> Unit,
+    onAssets: () -> Unit
 ) {
     val target = state.selected ?: return
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -208,6 +221,7 @@ private fun TargetPanel(
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = onRun) { Text("Dumpar") }
+            OutlinedButton(onClick = onAssets) { Text("Assets") }
             OutlinedButton(onClick = onBack) { Text("Voltar") }
         }
     }
@@ -234,7 +248,13 @@ private fun Field(label: String, value: String) {
 }
 
 @Composable
-private fun RunPanel(state: DumperState, onCancel: () -> Unit, onBack: () -> Unit, onAnalyze: () -> Unit) {
+private fun RunPanel(
+    state: DumperState,
+    onCancel: () -> Unit,
+    onBack: () -> Unit,
+    onAnalyze: () -> Unit,
+    onAssets: () -> Unit
+) {
     Column(modifier = Modifier.fillMaxSize()) {
         Text(state.stage, style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(8.dp))
@@ -269,6 +289,8 @@ private fun RunPanel(state: DumperState, onCancel: () -> Unit, onBack: () -> Uni
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = onBack) { Text("Voltar") }
                 if (state.sessionReady) Button(onClick = onAnalyze) { Text("Analisar codigo") }
+                // Com a sessao carregada, os MonoBehaviours saem em JSON.
+                if (state.sessionReady) OutlinedButton(onClick = onAssets) { Text("Assets") }
             }
         }
     }
