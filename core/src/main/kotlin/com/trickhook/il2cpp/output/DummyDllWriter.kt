@@ -484,8 +484,11 @@ class DummyDllWriter(private val executor: Il2CppExecutor) {
 
     private fun typeIndexOf(binaryTypeIndex: Int): Int {
         val type = binary.types.getOrNull(binaryTypeIndex) ?: return -1
+        // klassIndex e o indice do TypeDefinition; indexOf comparava o data class
+        // campo a campo contra a lista inteira, quadratico em numero de tipos.
         return runCatching {
-            metadata.typeDefs.indexOf(executor.getTypeDefinitionFromIl2CppType(type))
+            executor.getTypeDefinitionFromIl2CppType(type)
+            type.klassIndex.takeIf { it in metadata.typeDefs.indices } ?: -1
         }.getOrDefault(-1)
     }
 
