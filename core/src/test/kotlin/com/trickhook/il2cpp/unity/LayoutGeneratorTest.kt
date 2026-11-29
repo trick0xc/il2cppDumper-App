@@ -96,7 +96,7 @@ class LayoutGeneratorTest {
         assertTrue(tree.child("flag")!!.isAligned)
         assertTrue(tree.child("small")!!.isAligned)
         assertTrue(!tree.child("level")!!.isAligned)
-        assertEquals("UInt8", tree.child("mode")!!.type)
+        assertEquals("SInt32", tree.child("mode")!!.type)
         // array of bytes: elements packed, the array aligned
         val bytesArray = tree.child("bytes")!!.children[0]
         assertTrue(bytesArray.isAligned)
@@ -125,7 +125,7 @@ class LayoutGeneratorTest {
             .i32(100).bool(true).align(4).f32(4.5f) // stats
             .i32(2).i32(1).bool(false).align(4).f32(1f).i32(2).bool(true).align(4).f32(2f) // party
             .i32(3).u8(1).u8(2).u8(3).align(4) // bytes
-            .u8(2).align(4) // mode
+            .i32(2) // mode (enums are 32 bit)
             .alignedString("boxed").i32(2).alignedString("p").alignedString("q") // box<string>
             .toByteArray()
         val reader = UnityReader(ArrayData(data))
@@ -160,6 +160,19 @@ class LayoutGeneratorTest {
         }
         assertEquals(3, depth)
         assertEquals("int", tree.child("m_Script")!!.child("m_PathID")!!.type)
+    }
+
+    @Test
+    fun hiddenBaseFieldsAndDelegatesAreSkipped() {
+        val multicast = FakeType("System", "MulticastDelegate", FieldType.Named(obj), isSerializable = true)
+        val callback = FakeType("Game", "Callback", FieldType.Named(multicast), isSerializable = true)
+        val base = FakeType("Game", "Base", FieldType.Named(mono)).field("speed", int).field("id", int)
+        val derived = FakeType("Game", "Derived", FieldType.Named(base))
+            .field("speed", float)
+            .field("onDone", FieldType.Named(callback))
+        val tree = MonoBehaviourLayoutGenerator(22, UnityVersion.parse("2021.3.5f1")).generate(derived)
+        assertEquals(listOf("id", "speed"), tree.children.drop(4).map { it.name })
+        assertEquals("float", tree.child("speed")!!.type)
     }
 
     @Test

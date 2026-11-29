@@ -78,7 +78,7 @@ class LayoutException(message: String) : Exception(message)
  * Rules followed (Unity's serializer):
  *  - instance fields that are public or `[SerializeField]`, never static,
  *    const, readonly or `[NonSerialized]`; base class fields first;
- *  - primitives, string, enums (as their underlying type), references to
+ *  - primitives, string, enums (always a 32 bit int), references to
  *    UnityEngine.Object descendants (PPtr), `[Serializable]` classes and
  *    structs (inline, recursively), one-dimensional arrays and `List<T>` of
  *    those, and the built-in structs (Vector2/3/4, Quaternion, Color, Color32,
@@ -156,9 +156,14 @@ class MonoBehaviourLayoutGenerator(
                 base.type to base.args.map { substitute(it, a) }
             }
         }
-        for ((t, a) in chain.asReversed()) {
+        val reversed = chain.asReversed()
+        for ((level, entry) in reversed.withIndex()) {
+            val (t, a) = entry
+            // a field re-declared further down the hierarchy hides the base one
+            val hidden = reversed.drop(level + 1).flatMapTo(HashSet()) { d -> d.first.fields.map { it.name } }
             for (field in t.fields) {
                 if (!isSerializedField(field)) continue
+                if (field.name in hidden) continue
                 if (field.hasSerializeReference) {
                     state.usesReferences = true
                     parent.add(referenceNode(field.name))
@@ -205,12 +210,13 @@ class MonoBehaviourLayoutGenerator(
                     return arrayOf(name, element, depth, state)
                 }
                 if (type.isEnum) {
-                    val underlying = type.enumUnderlying as? FieldType.Primitive ?: FieldType.Primitive(PrimitiveKind.INT32)
-                    return primitive(name, underlying.kind)
+                    // Unity writes every enum as a 32 bit int, whatever its underlying type (as AssetStudio models it)
+                    return TypeTreeNode("SInt32", name, 4)
                 }
                 builtin(name, type)?.let { return it }
                 if (isUnityObject(type)) return pptr(type.name.substringBefore('`'), name)
                 if (type.isInterface || type.isAbstract) return null
+                if (isDelegate(type)) return null
                 if (!type.isSerializable) return null
                 if (type.namespace == "System" || type.namespace.startsWith("System.")) return null
                 if (type.genericParameterCount > 0 && t.args.size != type.genericParameterCount) return null
@@ -241,6 +247,16 @@ class MonoBehaviourLayoutGenerator(
         var guard = 0
         while (t != null && guard++ < 64) {
             if (t.fullName == "UnityEngine.Object") return true
+            t = (t.baseType as? FieldType.Named)?.type
+        }
+        return false
+    }
+
+    private fun isDelegate(type: ManagedType): Boolean {
+        var t: ManagedType? = type
+        var guard = 0
+        while (t != null && guard++ < 64) {
+            if (t.fullName == "System.MulticastDelegate" || t.fullName == "System.Delegate") return true
             t = (t.baseType as? FieldType.Named)?.type
         }
         return false
@@ -285,6 +301,13 @@ class MonoBehaviourLayoutGenerator(
         }
         "UnityEngine.AnimationCurve" -> animationCurve(name)
         "UnityEngine.Gradient" -> gradient(name)
+        "UnityEngine.GUIStyle" -> guiStyle(name)
+        "UnityEngine.PropertyName" -> TypeTreeNode("PropertyName", name, -1).add(stringNode("id"))
+        "UnityEngine.Rendering.SphericalHarmonicsL2" -> {
+            val node = TypeTreeNode("SphericalHarmonicsL2", name, 108)
+            for (i in 0 until 27) node.add(TypeTreeNode("float", "sh[%2d]".format(i), 4))
+            node
+        }
         "UnityEngine.Hash128" -> {
             val node = TypeTreeNode("Hash128", name, 16)
             for (i in 0 until 16) node.add(TypeTreeNode("UInt8", "bytes[$i]", 1))
@@ -314,13 +337,45 @@ class MonoBehaviourLayoutGenerator(
 
     private fun gradient(name: String): TypeTreeNode {
         val node = TypeTreeNode("Gradient", name, -1)
-        for (i in 0..7) node.add(floats("ColorRGBA", "key$i", "r", "g", "b", "a"))
+        for (i in 0..7) {
+            if (unityVersion.atLeast(5, 6)) node.add(floats("ColorRGBA", "key$i", "r", "g", "b", "a"))
+            else node.add(TypeTreeNode("ColorRGBA", "key$i", 4).add(TypeTreeNode("unsigned int", "rgba", 4)))
+        }
         for (i in 0..7) node.add(TypeTreeNode("UInt16", "ctime$i", 2))
         for (i in 0..7) node.add(TypeTreeNode("UInt16", "atime$i", 2))
-        if (unityVersion.atLeast(5, 5)) node.add(TypeTreeNode("int", "m_Mode", 4))
-        if (unityVersion.atLeast(2022, 2)) node.add(TypeTreeNode("int", "m_ColorSpace", 4))
+        // layouts checked against the engine type trees (LineRenderer.colorGradient) for 5.6 to 6000.0
+        if (unityVersion.atLeast(2022, 2)) {
+            node.add(TypeTreeNode("UInt8", "m_Mode", 1))
+            node.add(TypeTreeNode("SInt8", "m_ColorSpace", 1))
+        } else if (unityVersion.atLeast(5, 5)) {
+            node.add(TypeTreeNode("int", "m_Mode", 4))
+        }
         node.add(TypeTreeNode("UInt8", "m_NumColorKeys", 1))
         node.add(TypeTreeNode("UInt8", "m_NumAlphaKeys", 1, metaFlag = align))
+        return node
+    }
+
+    /** GUIStyle as Unity 4+ serializes it (AssetStudio's SerializedTypeHelper layout). */
+    private fun guiStyle(name: String): TypeTreeNode {
+        val node = TypeTreeNode("GUIStyle", name, -1)
+        node.add(stringNode("m_Name"))
+        for (state in listOf("m_Normal", "m_Hover", "m_Active", "m_Focused", "m_OnNormal", "m_OnHover", "m_OnActive", "m_OnFocused")) {
+            node.add(TypeTreeNode("GUIStyleState", state, -1).add(pptr("Texture2D", "m_Background")).add(floats("ColorRGBA", "m_TextColor", "r", "g", "b", "a")))
+        }
+        for (r in listOf("m_Border", "m_Margin", "m_Padding", "m_Overflow")) node.add(ints("RectOffset", r, "m_Left", "m_Right", "m_Top", "m_Bottom"))
+        node.add(pptr("Font", "m_Font"))
+        node.add(TypeTreeNode("int", "m_FontSize", 4))
+        node.add(TypeTreeNode("int", "m_FontStyle", 4))
+        node.add(TypeTreeNode("int", "m_Alignment", 4))
+        node.add(TypeTreeNode("bool", "m_WordWrap", 1))
+        node.add(TypeTreeNode("bool", "m_RichText", 1, metaFlag = align))
+        node.add(TypeTreeNode("int", "m_TextClipping", 4))
+        node.add(TypeTreeNode("int", "m_ImagePosition", 4))
+        node.add(floats("Vector2f", "m_ContentOffset", "x", "y"))
+        node.add(TypeTreeNode("float", "m_FixedWidth", 4))
+        node.add(TypeTreeNode("float", "m_FixedHeight", 4))
+        node.add(TypeTreeNode("bool", "m_StretchWidth", 1))
+        node.add(TypeTreeNode("bool", "m_StretchHeight", 1, metaFlag = align))
         return node
     }
 
