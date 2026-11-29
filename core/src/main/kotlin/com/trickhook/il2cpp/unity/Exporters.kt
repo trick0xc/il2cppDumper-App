@@ -49,7 +49,7 @@ internal object Exporters {
     // ------------------------------------------------------------- TextAsset
 
     private fun textAsset(ctx: ExportContext, sf: SerializedFile, obj: ObjectInfo): ExportResult {
-        val m = ObjectReading.read(sf, obj, null)
+        val m = ObjectReading.read(sf, obj, null, rawStrings = setOf("m_Script"))
         val name = m["m_Name"] as? String ?: ""
         val data = payload(m["m_Script"], "m_Script") ?: throw IOException("TextAsset sem m_Script")
         val head = data.data.bytes(data.offset, minOf(data.length, 8192L).toInt())

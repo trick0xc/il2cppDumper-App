@@ -245,6 +245,7 @@ class UnityAssetExtractor(
                     var path: String? = null
                     var error: String? = null
                     var status: String
+                    var note: String? = null
                     if (className !in wanted) {
                         status = "filtrado"
                         skipped++
@@ -282,7 +283,7 @@ class UnityAssetExtractor(
                             if (errors.size < MAX_ERRORS) errors += text
                             if (failed <= MAX_LOGGED_ERRORS) onLog(text)
                         }
-                        if (result.notes.isNotEmpty() && error == null) error = result.notes.joinToString("; ")
+                        if (result.notes.isNotEmpty()) note = result.notes.joinToString("; ")
                     }
                     if (!firstEntry) w.write(",\n")
                     firstEntry = false
@@ -296,6 +297,7 @@ class UnityAssetExtractor(
                     w.write(",\"status\":"); json.string(status)
                     if (path != null) { w.write(",\"exported\":"); json.string(path) }
                     if (error != null) { w.write(",\"error\":"); json.string(error) }
+                    if (note != null) { w.write(",\"note\":"); json.string(note) }
                     w.write("}")
                 }
             }
@@ -451,10 +453,13 @@ internal object ObjectReading {
         258, 271, 272, 319, 329, 687078895
     )
 
-    fun read(file: SerializedFile, obj: ObjectInfo, resolverLayout: TypeTreeNode?): LinkedHashMap<String, Any?> {
+    fun read(
+        file: SerializedFile, obj: ObjectInfo, resolverLayout: TypeTreeNode?,
+        rawStrings: Set<String> = emptySet()
+    ): LinkedHashMap<String, Any?> {
         val tree = obj.type?.tree
         val reader = file.reader(obj)
-        if (tree != null && tree.children.isNotEmpty()) return TypeTreeReader().read(tree, reader)
+        if (tree != null && tree.children.isNotEmpty()) return TypeTreeReader(rawStrings = rawStrings).read(tree, reader)
         if (resolverLayout != null) return TypeTreeReader().read(resolverLayout, reader)
         return when (obj.classId) {
             ClassIds.TEXTURE_2D -> HandReaders.texture2D(reader, file)

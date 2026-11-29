@@ -41,6 +41,7 @@ internal class SourceOpener(private val cacheDir: File, private val onLog: (Stri
         val data = z.openStored(e) ?: run {
             if (e.size <= IN_MEMORY_ENTRY) {
                 val bytes = z.inputStream(e).use { it.readBytes() }
+                remember(key, bytes.size.toLong())
                 ArrayData(bytes, name = name)
             } else {
                 cacheDir.mkdirs()
@@ -59,6 +60,26 @@ internal class SourceOpener(private val cacheDir: File, private val onLog: (Stri
         }
         extracted[key] = data
         return data
+    }
+
+    private val inMemory = LinkedHashMap<String, Long>()
+    private var inMemoryBytes = 0L
+
+    /**
+     * Deflated entries kept on the heap are bounded: the oldest are dropped
+     * from the cache (whoever still holds one keeps it alive until done).
+     */
+    private fun remember(key: String, size: Long) {
+        inMemory[key] = size
+        inMemoryBytes += size
+        val it = inMemory.entries.iterator()
+        while (inMemoryBytes > IN_MEMORY_BUDGET && it.hasNext()) {
+            val e = it.next()
+            if (e.key == key) continue
+            extracted.remove(e.key)
+            inMemoryBytes -= e.value
+            it.remove()
+        }
     }
 
     /** The bundle at [source] (ignoring its node), opened once and cached. */
@@ -114,6 +135,7 @@ internal class SourceOpener(private val cacheDir: File, private val onLog: (Stri
 
     companion object {
         const val IN_MEMORY_ENTRY = 8L shl 20
-        const val MAX_OPEN_BUNDLES = 3
+        const val IN_MEMORY_BUDGET = 48L shl 20
+        const val MAX_OPEN_BUNDLES = 4
     }
 }

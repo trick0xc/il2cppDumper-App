@@ -16,7 +16,7 @@ class UnityReader(
 ) {
     var position: Long = start
 
-    private val buffer = ByteArray(BUFFER)
+    private val buffer = ByteArray(minOf(BUFFER.toLong(), maxOf(16L, end - start)).toInt())
     private var bufStart = 0L
     private var bufLen = 0
 
@@ -47,7 +47,7 @@ class UnityReader(
         need(n.toLong())
         if (position >= bufStart && position + n <= bufStart + bufLen) return
         bufStart = position
-        val want = minOf(BUFFER.toLong(), end - position).toInt()
+        val want = minOf(buffer.size.toLong(), end - position).toInt()
         data.readFully(position, buffer, 0, want)
         bufLen = want
     }
@@ -101,7 +101,7 @@ class UnityReader(
     fun bytes(n: Int): ByteArray {
         need(n.toLong())
         val out = ByteArray(n)
-        if (n <= BUFFER) {
+        if (n <= buffer.size) {
             if (n > 0) {
                 fill(n)
                 System.arraycopy(buffer, (position - bufStart).toInt(), out, 0, n)

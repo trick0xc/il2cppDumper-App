@@ -27,7 +27,11 @@ object SkippedReferences {
  * primitive arrays and boxed primitives. Strings and byte arrays bigger than
  * [inlineLimit] become [BlobRef]s so a 200 MB texture never lands on the heap.
  */
-class TypeTreeReader(private val inlineLimit: Int = 1 shl 20) {
+class TypeTreeReader(
+    private val inlineLimit: Int = 1 shl 20,
+    /** `string` fields kept as raw bytes (TextAsset.m_Script holds binary data in a "string"). */
+    private val rawStrings: Set<String> = emptySet()
+) {
 
     private var stopped = false
     private var visited = 0L
@@ -72,7 +76,7 @@ class TypeTreeReader(private val inlineLimit: Int = 1 shl 20) {
             "bool" -> reader.bool()
             "string" -> {
                 align = true
-                readString(reader)
+                if (node.name in rawStrings) readBytes(reader) else readString(reader)
             }
             "TypelessData" -> readBytes(reader)
             "pair" -> {
@@ -131,7 +135,10 @@ class TypeTreeReader(private val inlineLimit: Int = 1 shl 20) {
         if (primitiveSize > 0 && size.toLong() * primitiveSize > reader.remaining) {
             throw IOException("array de $size elementos passa do fim do objeto")
         }
-        if (size > reader.remaining) throw IOException("array de $size elementos passa do fim do objeto")
+        val minSize = minimumSize(element, 0)
+        if (minSize > 0 && size.toLong() * minSize > reader.remaining) {
+            throw IOException("array de $size elementos passa do fim do objeto")
+        }
         if (!element.isAligned && element.children.isEmpty()) {
             when (element.type) {
                 "UInt8", "SInt8", "char" -> {
@@ -175,6 +182,18 @@ class TypeTreeReader(private val inlineLimit: Int = 1 shl 20) {
             list += readValue(element, reader, depth + 1)
         }
         return list
+    }
+
+    /** Smallest number of bytes one value of [node] can take; 0 when unknown. */
+    private fun minimumSize(node: TypeTreeNode, depth: Int): Long {
+        if (depth > 8) return 0
+        primitiveSize(node.type).let { if (it > 0) return it.toLong() }
+        if (node.type == "string" || node.type == "TypelessData") return 4
+        if (node.children.isNotEmpty() && (node.children[0].type == "Array" || node.children[0].isArrayFlag)) return 4
+        if (node.type == "Array" || node.isArrayFlag) return 4
+        var sum = 0L
+        for (c in node.children) sum += minimumSize(c, depth + 1)
+        return sum
     }
 
     companion object {

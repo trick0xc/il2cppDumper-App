@@ -22,7 +22,9 @@ class BundleTest {
     private fun serialized(version: Int = 22): ByteArray = SerializedFileWriter(version, trees = mapOf(49 to textAssetTree())).write(
         listOf(
             TestObject(1, 49, Bytes().alignedString("readme").alignedString("hello bundle").toByteArray()),
-            TestObject(2, 49, Bytes().alignedString("blob").alignedString("A".repeat(400_000)).toByteArray())
+            TestObject(2, 49, Bytes().alignedString("blob").alignedString("A".repeat(400_000)).toByteArray()),
+            // binary TextAsset: m_Script is a "string" holding bytes that are not UTF-8
+            TestObject(3, 49, Bytes().alignedString("binary").i32(256).bytes(ByteArray(256) { it.toByte() }).toByteArray())
         )
     )
 
@@ -158,11 +160,11 @@ class BundleTest {
             assertEquals("2021.3.5f1", inv.unityVersion)
             val names = inv.assets.map { it.name }.toSet()
             assertTrue(names.containsAll(listOf("tex", "config", "readme", "blob")), names.toString())
-            assertEquals(2 + 2 + 2, inv.assets.size)
+            assertEquals(2 + 3 + 3, inv.assets.size)
 
             val out = File(tmp, "out")
             val summary = x.export(inv, emptySet(), out)
-            assertEquals(6, summary.exported, summary.toString() + summary.errors)
+            assertEquals(8, summary.exported, summary.toString() + summary.errors)
             assertEquals(0, summary.failed)
             assertEquals("a=1\n\n", File(out, "TextAsset/config.txt").readText())
             assertEquals("hello bundle", File(out, "TextAsset/readme.txt").readText())
@@ -175,7 +177,8 @@ class BundleTest {
             assertContentEquals(pixels.copyOfRange(8, 16) + pixels.copyOfRange(0, 8), decoded.rgba)
             val manifest = File(out, "assets.json").readText()
             assertTrue(manifest.contains("\"status\":\"exportado\""))
-            assertTrue(File(out, "summary.txt").readText().contains("exportados: 6"))
+            assertTrue(File(out, "summary.txt").readText().contains("exportados: 8"))
+            assertContentEquals(ByteArray(256) { it.toByte() }, File(out, "TextAsset/binary.bytes").readBytes())
         }
     }
 
@@ -195,7 +198,7 @@ class BundleTest {
         val f = File(tmp, "x.bundle").apply { writeBytes(BundleWriter.write(files(), blockCompression = 2)) }
         UnityAssetExtractor(File(tmp, "cache3")).use { x ->
             val inv = x.listFromApks(listOf(f))
-            assertEquals(2, inv.assets.size)
+            assertEquals(3, inv.assets.size)
             assertNotNull(inv.files.firstOrNull { it.name == "CAB-0001.resS" })
         }
     }
