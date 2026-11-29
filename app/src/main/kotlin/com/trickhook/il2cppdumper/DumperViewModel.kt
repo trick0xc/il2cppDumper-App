@@ -2,6 +2,13 @@ package com.trickhook.il2cppdumper
 
 import android.app.Application
 import android.util.Log
+import com.trickhook.il2cpp.arm64.AnalyzerOpenResult
+import com.trickhook.il2cpp.arm64.CodeSite
+import com.trickhook.il2cpp.arm64.ListingWriter
+import com.trickhook.il2cpp.arm64.MethodAnalyzer
+import com.trickhook.il2cpp.arm64.MethodRef
+import com.trickhook.il2cpp.arm64.StringReference
+import java.util.Locale
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -26,7 +33,32 @@ data class DumperState(
     val outputDir: String = "",
     /** true entre o pedido de cancelamento e o dump realmente parar. */
     val cancelling: Boolean = false,
-    val scanError: String = ""
+    val scanError: String = "",
+    val outputs: DumpOutputs = DumpOutputs(),
+    /** Deixa o ELF e o metadata carregados depois do dump, para a analise de codigo. */
+    val keepForAnalysis: Boolean = true,
+    /** Ha uma sessao carregada pronta para analisar. */
+    val sessionReady: Boolean = false
+)
+
+/** Uma listagem aberta na tela de analise. */
+data class ListingView(
+    val method: MethodRef?,
+    val title: String,
+    val lines: List<String>,
+    val note: String
+)
+
+data class AnalysisState(
+    val open: Boolean = false,
+    val busy: Boolean = false,
+    val status: String = "",
+    val error: String = "",
+    val methods: List<MethodRef> = emptyList(),
+    val strings: List<StringReference> = emptyList(),
+    val listing: ListingView? = null,
+    /** Quem chama o metodo da listagem; null enquanto nao foi pedido. */
+    val callers: List<CodeSite>? = null
 )
 
 class DumperViewModel(application: Application) : AndroidViewModel(application) {
@@ -35,6 +67,13 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     val state: StateFlow<DumperState> = _state.asStateFlow()
 
     private var job: Job? = null
+
+    private val _analysis = MutableStateFlow(AnalysisState())
+    val analysis: StateFlow<AnalysisState> = _analysis.asStateFlow()
+
+    private var session: DumpSession? = null
+    private var analyzer: MethodAnalyzer? = null
+    private var analysisJob: Job? = null
 
     private var scannedOnce = false
 
@@ -63,7 +102,14 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearSelection() = _state.update { it.copy(selected = null) }
 
-    fun reset() = _state.update { it.copy(log = emptyList(), stage = "", selected = null) }
+    fun reset() {
+        releaseSession()
+        _state.update { it.copy(log = emptyList(), stage = "", selected = null) }
+    }
+
+    fun setOutputs(outputs: DumpOutputs) = _state.update { it.copy(outputs = outputs) }
+
+    fun setKeepForAnalysis(keep: Boolean) = _state.update { it.copy(keepForAnalysis = keep) }
 
     /**
      * Pede para parar. O dump so e dado como parado quando o job termina de fato:
@@ -80,6 +126,9 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     fun run() {
         val target = _state.value.selected ?: return
         if (_state.value.running || job?.isActive == true) return
+        // Uma sessao antiga segura centenas de MB; solta antes de carregar outra.
+        releaseSession()
+        val options = _state.value
         _state.update { it.copy(running = true, cancelling = false, log = emptyList(), stage = "Preparando") }
 
         job = viewModelScope.launch {
@@ -88,12 +137,14 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 withContext(Dispatchers.Default) {
                     val context = coroutineContext
-                    DumpPipeline.run(
+                    val kept = DumpPipeline.run(
                         target = target,
                         outputDir = output,
                         cacheDir = getApplication<Application>().cacheDir,
                         dummyDllAttributes = readDummyDllAttributes(),
                         checkCancelled = { context.ensureActive() },
+                        outputs = options.outputs,
+                        keepSession = options.keepForAnalysis,
                         onStage = { stage ->
                             Log.i(TAG, "stage: $stage")
                             _state.update { it.copy(stage = stage) }
@@ -103,6 +154,10 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                             appendLog(line)
                         }
                     )
+                    if (kept != null) {
+                        session = kept
+                        _state.update { it.copy(sessionReady = true) }
+                    }
                 }
             }.onFailure { error ->
                 if (error is CancellationException) {
@@ -130,6 +185,147 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
             else it.log + line
             it.copy(log = next)
         }
+    }
+
+    // ---- Analise de codigo (arm64) ----
+
+    fun openAnalysis() {
+        val current = session ?: return
+        _analysis.update { AnalysisState(open = true, busy = analyzer == null, status = "Preparando a analise") }
+        if (analyzer != null) {
+            _analysis.update { it.copy(busy = false, status = statusOf(analyzer!!)) }
+            return
+        }
+        launchAnalysis {
+            when (val opened = MethodAnalyzer.open(current.executor)) {
+                is AnalyzerOpenResult.Unsupported -> _analysis.update { it.copy(busy = false, error = opened.reason) }
+                is AnalyzerOpenResult.Ready -> {
+                    analyzer = opened.analyzer
+                    _analysis.update { it.copy(busy = false, status = statusOf(opened.analyzer)) }
+                }
+            }
+        }
+    }
+
+    fun closeAnalysis() {
+        analysisJob?.cancel()
+        _analysis.update { AnalysisState() }
+    }
+
+    fun searchMethods(query: String) {
+        val a = analyzer ?: return
+        if (query.isBlank()) return
+        launchAnalysis("Buscando metodos") {
+            val found = a.findMethods(query.trim(), limit = 200)
+            _analysis.update {
+                it.copy(busy = false, methods = found, strings = emptyList(), listing = null, callers = null,
+                    status = "${found.size} metodos para \"$query\"" + if (found.size >= 200) " (primeiros 200)" else "")
+            }
+        }
+    }
+
+    fun searchStrings(query: String) {
+        val a = analyzer ?: return
+        if (query.isBlank()) return
+        launchAnalysis("Indexando referencias a dados (so na primeira vez, pode demorar)") {
+            a.prepareDataIndex { done, total ->
+                if (done % 4096 == 0) _analysis.update { it.copy(status = "Indexando dados: $done de $total metodos") }
+            }
+            val found = a.stringReferences(query.trim(), ignoreCase = true, limit = 300)
+            _analysis.update {
+                it.copy(busy = false, strings = found, methods = emptyList(), listing = null, callers = null,
+                    status = "${found.size} usos de strings com \"$query\"")
+            }
+        }
+    }
+
+    fun showMethod(method: MethodRef) = showAddress(method.address)
+
+    fun showAddress(address: Long) {
+        val a = analyzer ?: return
+        launchAnalysis("Desmontando") {
+            val listing = a.disassemble(address)
+            val title = listing.method?.name ?: "0x${hex(a.rva(address))}"
+            val lines = listing.lines.map { line ->
+                val base = "${hex(a.rva(line.address)).padStart(8, '0')}  ${line.text}"
+                if (line.comment != null) "$base  ; ${line.comment}" else base
+            }
+            val notes = buildList {
+                listing.method?.let { add("RVA 0x${hex(it.rva)}" + if (it.aliases > 0) ", corpo compartilhado com mais ${it.aliases}" else "") }
+                add("${lines.size} instrucoes")
+                if (listing.truncated) add("cortado no limite de instrucoes")
+                listing.unreliableReason?.let { add("ATENCAO: $it") }
+            }
+            _analysis.update {
+                it.copy(busy = false, status = "", callers = null,
+                    listing = ListingView(listing.method, title, lines, notes.joinToString("  |  ")))
+            }
+        }
+    }
+
+    fun showCallers() {
+        val a = analyzer ?: return
+        val method = _analysis.value.listing?.method ?: return
+        launchAnalysis("Indexando chamadas (so na primeira vez)") {
+            a.prepareCallIndex { done, total ->
+                if (done % 8192 == 0) _analysis.update { it.copy(status = "Indexando chamadas: $done de $total metodos") }
+            }
+            val callers = a.callersOf(method.address)
+            _analysis.update { it.copy(busy = false, status = "${callers.size} chamadas", callers = callers) }
+        }
+    }
+
+    fun closeListing() = _analysis.update { it.copy(listing = null, callers = null, status = "") }
+
+    /** Grava a listagem aberta (com quem chama, se ja pedido) em disasm/ na pasta de saida. */
+    fun exportListing() {
+        val a = analyzer ?: return
+        val current = session ?: return
+        val method = _analysis.value.listing?.method ?: return
+        launchAnalysis("Exportando") {
+            val dir = File(current.outputDir, "disasm").apply { mkdirs() }
+            val safe = method.name.map { c -> if (c.isLetterOrDigit() || c in "._$-") c else '_' }.joinToString("").take(120)
+            val file = File(dir, "${safe}_${hex(method.rva)}.s")
+            file.bufferedWriter().use { out ->
+                ListingWriter(a).write(out, a.disassemble(method.address), _analysis.value.callers)
+            }
+            _analysis.update { it.copy(busy = false, status = "salvo em ${file.absolutePath}") }
+        }
+    }
+
+    private fun statusOf(a: MethodAnalyzer): String = "Pronto. Busque um metodo pelo nome (ex.: Player\$\$Update)."
+
+    private fun launchAnalysis(status: String = "", body: suspend () -> Unit) {
+        analysisJob?.cancel()
+        if (status.isNotEmpty()) _analysis.update { it.copy(busy = true, status = status, error = "") }
+        analysisJob = viewModelScope.launch(Dispatchers.Default) {
+            try {
+                body()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (noMemory: OutOfMemoryError) {
+                _analysis.update { it.copy(busy = false, error = "sem memoria para esta analise") }
+            } catch (error: Throwable) {
+                Log.e(TAG, "analise falhou", error)
+                _analysis.update { it.copy(busy = false, error = error.message ?: error.toString()) }
+            }
+        }
+    }
+
+    private fun hex(value: Long): String = java.lang.Long.toHexString(value).uppercase(Locale.ROOT)
+
+    private fun releaseSession() {
+        analysisJob?.cancel()
+        analyzer = null
+        session?.close()
+        session = null
+        _analysis.update { AnalysisState() }
+        _state.update { it.copy(sessionReady = false) }
+    }
+
+    override fun onCleared() {
+        releaseSession()
+        super.onCleared()
     }
 
     private companion object {

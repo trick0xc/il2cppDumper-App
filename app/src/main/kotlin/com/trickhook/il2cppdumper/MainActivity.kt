@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Info
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun DumperScreen(model: DumperViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
+    val analysis by model.analysis.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { model.scanIfNeeded() }
 
@@ -100,12 +102,25 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
             }
             when {
                 state.scanning -> Centered { CircularProgressIndicator() }
+                analysis.open -> AnalysisScreen(
+                    state = analysis,
+                    onSearchMethods = model::searchMethods,
+                    onSearchStrings = model::searchStrings,
+                    onOpenMethod = model::showMethod,
+                    onOpenAddress = model::showAddress,
+                    onCallers = model::showCallers,
+                    onExport = model::exportListing,
+                    onCloseListing = model::closeListing,
+                    onClose = model::closeAnalysis
+                )
                 state.running || state.log.isNotEmpty() ->
-                    RunPanel(state, onCancel = model::cancel, onBack = model::reset)
+                    RunPanel(state, onCancel = model::cancel, onBack = model::reset, onAnalyze = model::openAnalysis)
                 state.selected != null -> TargetPanel(
                     state = state,
                     onBack = model::clearSelection,
-                    onRun = model::run
+                    onRun = model::run,
+                    onOutputs = model::setOutputs,
+                    onKeep = model::setKeepForAnalysis
                 )
                 else -> TargetList(state, onPick = model::select, onRescan = model::scan)
             }
@@ -164,7 +179,13 @@ private fun TargetList(state: DumperState, onPick: (Il2CppTarget) -> Unit, onRes
 }
 
 @Composable
-private fun TargetPanel(state: DumperState, onBack: () -> Unit, onRun: () -> Unit) {
+private fun TargetPanel(
+    state: DumperState,
+    onBack: () -> Unit,
+    onRun: () -> Unit,
+    onOutputs: (DumpOutputs) -> Unit,
+    onKeep: (Boolean) -> Unit
+) {
     val target = state.selected ?: return
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(target.label, style = MaterialTheme.typography.titleMedium)
@@ -176,11 +197,27 @@ private fun TargetPanel(state: DumperState, onBack: () -> Unit, onRun: () -> Uni
         Field("Escolhida porque", target.libraryReason)
         Field("APK da lib", target.librarySource.ifEmpty { "extraida" })
         Field("APK do metadata", target.metadataSource)
+        Spacer(Modifier.height(12.dp))
+        val outputs = state.outputs
+        Text("Gerar", style = MaterialTheme.typography.labelMedium)
+        Toggle("dump.cs", outputs.dumpCs) { onOutputs(outputs.copy(dumpCs = it)) }
+        Toggle("script.json + stringliteral.json", outputs.script) { onOutputs(outputs.copy(script = it)) }
+        Toggle("il2cpp.h", outputs.header) { onOutputs(outputs.copy(header = it)) }
+        Toggle("DummyDll", outputs.dummyDll) { onOutputs(outputs.copy(dummyDll = it)) }
+        Toggle("Manter carregado para analise de codigo (usa mais memoria)", state.keepForAnalysis, onKeep)
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = onRun) { Text("Dumpar") }
             OutlinedButton(onClick = onBack) { Text("Voltar") }
         }
+    }
+}
+
+@Composable
+private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = checked, onCheckedChange = onChange)
+        Text(label, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -197,7 +234,7 @@ private fun Field(label: String, value: String) {
 }
 
 @Composable
-private fun RunPanel(state: DumperState, onCancel: () -> Unit, onBack: () -> Unit) {
+private fun RunPanel(state: DumperState, onCancel: () -> Unit, onBack: () -> Unit, onAnalyze: () -> Unit) {
     Column(modifier = Modifier.fillMaxSize()) {
         Text(state.stage, style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(8.dp))
@@ -229,7 +266,10 @@ private fun RunPanel(state: DumperState, onCancel: () -> Unit, onBack: () -> Uni
                 Text(if (state.cancelling) "Cancelando..." else "Cancelar")
             }
         } else {
-            OutlinedButton(onClick = onBack) { Text("Voltar") }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = onBack) { Text("Voltar") }
+                if (state.sessionReady) Button(onClick = onAnalyze) { Text("Analisar codigo") }
+            }
         }
     }
 }
