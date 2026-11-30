@@ -1,0 +1,2 @@
+# Perfis do Standoff 2 que o app baixa (um nome de arquivo .json por linha).
+# O app tenta estes antes do perfil embutido; se nenhum servir, deduz o layout sozinho.

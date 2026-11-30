@@ -56,8 +56,8 @@ fun AnalysisScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Analise de codigo (arm64)", style = MaterialTheme.typography.titleMedium)
-            TextButton(onClick = onClose) { Text("Fechar") }
+            Text(tr("Analise de codigo (arm64)"), style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = onClose) { Text(tr("Fechar")) }
         }
         if (state.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         if (state.status.isNotEmpty()) {
@@ -88,8 +88,8 @@ private fun SearchPanel(
     var query by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableIntStateOf(0) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (mode == 0) Button(onClick = { mode = 0 }) { Text("Metodos") }
-        else OutlinedButton(onClick = { mode = 0 }) { Text("Metodos") }
+        if (mode == 0) Button(onClick = { mode = 0 }) { Text(tr("Metodos")) }
+        else OutlinedButton(onClick = { mode = 0 }) { Text(tr("Metodos")) }
         if (mode == 1) Button(onClick = { mode = 1 }) { Text("Strings") }
         else OutlinedButton(onClick = { mode = 1 }) { Text("Strings") }
     }
@@ -99,13 +99,13 @@ private fun SearchPanel(
         onValueChange = { query = it },
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
-        label = { Text(if (mode == 0) "Nome do metodo (Tipo\$\$Metodo)" else "Texto da string") }
+        label = { Text(if (mode == 0) tr("Nome do metodo (Tipo\$\$Metodo)") else tr("Texto da string")) }
     )
     Spacer(Modifier.height(8.dp))
     Button(
         enabled = !state.busy && query.isNotBlank(),
         onClick = { if (mode == 0) onSearchMethods(query) else onSearchStrings(query) }
-    ) { Text("Buscar") }
+    ) { Text(tr("Buscar")) }
     Spacer(Modifier.height(8.dp))
 
     LazyColumn(modifier = Modifier.fillMaxWidth()) {
@@ -113,7 +113,7 @@ private fun SearchPanel(
             items(state.methods) { method ->
                 ResultRow(
                     title = method.name,
-                    subtitle = "RVA 0x${hex(method.rva)}" + if (method.aliases > 0) "  (+${method.aliases} nomes)" else "",
+                    subtitle = "RVA 0x${hex(method.rva)}" + if (method.aliases > 0) tr("  (+%s nomes)", method.aliases) else "",
                     onClick = { onOpenMethod(method) }
                 )
             }
@@ -142,22 +142,22 @@ private fun ListingPanel(
     Text(listing.note, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(6.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = onCloseListing) { Text("Voltar") }
-        OutlinedButton(onClick = onCallers, enabled = !state.busy && listing.method != null) { Text("Quem chama") }
-        OutlinedButton(onClick = onExport, enabled = !state.busy && listing.method != null) { Text("Exportar") }
+        OutlinedButton(onClick = onCloseListing) { Text(tr("Voltar")) }
+        OutlinedButton(onClick = onCallers, enabled = !state.busy && listing.method != null) { Text(tr("Quem chama")) }
+        OutlinedButton(onClick = onExport, enabled = !state.busy && listing.method != null) { Text(tr("Exportar")) }
     }
     Spacer(Modifier.height(6.dp))
 
     val callers = state.callers
     if (callers != null) {
-        Text("Chamado por (${callers.size}):", style = MaterialTheme.typography.labelMedium)
+        Text(tr("Chamado por (%s):", callers.size), style = MaterialTheme.typography.labelMedium)
         LazyColumn(modifier = Modifier
             .fillMaxWidth()
             .height(160.dp)) {
             items(callers) { site ->
                 ResultRow(
                     title = site.method.name,
-                    subtitle = "chamada em 0x${hex(site.siteAddress)}",
+                    subtitle = tr("chamada em 0x%s", hex(site.siteAddress)),
                     onClick = { onOpenAddress(site.siteAddress) }
                 )
             }

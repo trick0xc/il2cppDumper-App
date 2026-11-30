@@ -57,9 +57,9 @@ fun ViewerScreen(
         TextButton(onClick = if (state.owner != null || state.diff != null) onBackToResults else onClose, contentPadding = PaddingValues(0.dp)) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
             Spacer(Modifier.width(6.dp))
-            Text(if (state.owner != null || state.diff != null) "Resultados" else "Voltar")
+            Text(if (state.owner != null || state.diff != null) tr("Resultados") else tr("Voltar"))
         }
-        Text("Explorar dump", style = MaterialTheme.typography.titleLarge)
+        Text(tr("Explorar dump"), style = MaterialTheme.typography.titleLarge)
         Text(state.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (state.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
@@ -75,11 +75,11 @@ fun ViewerScreen(
                     singleLine = true,
                     shape = RoundedCornerShape(50),
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    placeholder = { Text("Classe, campo ou metodo (min. 3 letras)") }
+                    placeholder = { Text(tr("Classe, campo ou metodo (min. 3 letras)")) }
                 )
                 if (state.hasDiff) {
                     OutlinedButton(onClick = onOpenDiff, modifier = Modifier.fillMaxWidth()) {
-                        Text("Mudancas desde o dump anterior")
+                        Text(tr("Mudancas desde o dump anterior"))
                     }
                 }
                 LazyColumn(modifier = Modifier.fillMaxWidth()) {
@@ -133,11 +133,11 @@ private fun EntryRow(entry: DumpIndex.Entry, showOwner: Boolean, onClick: (() ->
     ) {
         InfoChip(
             when (entry.kind) {
-                DumpIndex.Kind.TYPE -> "tipo"
-                DumpIndex.Kind.FIELD -> "campo"
-                DumpIndex.Kind.METHOD -> "metodo"
-                DumpIndex.Kind.PROPERTY -> "prop"
-                DumpIndex.Kind.VALUE -> "valor"
+                DumpIndex.Kind.TYPE -> tr("tipo")
+                DumpIndex.Kind.FIELD -> tr("campo")
+                DumpIndex.Kind.METHOD -> tr("metodo")
+                DumpIndex.Kind.PROPERTY -> tr("prop")
+                DumpIndex.Kind.VALUE -> tr("valor")
             },
             accent = entry.kind == DumpIndex.Kind.TYPE
         )

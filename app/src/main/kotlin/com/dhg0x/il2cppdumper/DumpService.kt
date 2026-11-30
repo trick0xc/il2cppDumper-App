@@ -106,6 +106,7 @@ class DumpService : Service() {
                 outputs = outputs,
                 historyDir = DumpPipeline.historyDirFor(filesDir, target),
                 standoffProfile = ManualFiles.current(this, ManualFiles.PROFILE)?.let { File(it.path) },
+                profilesDir = StandoffProfiles.dir(this),
                 onStage = { name ->
                     Log.i(TAG, "stage: $name")
                     file?.println("== $name")

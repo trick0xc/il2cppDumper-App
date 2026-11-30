@@ -2,4 +2,6 @@
 <paths>
     <!-- So os zips montados para compartilhar. -->
     <cache-path name="share" path="share/" />
+    <!-- APK baixado da release mais nova. -->
+    <cache-path name="update" path="update/" />
 </paths>
