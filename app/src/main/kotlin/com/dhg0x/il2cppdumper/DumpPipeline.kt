@@ -6,6 +6,7 @@ import com.dhg0x.il2cpp.il2cpp.BinaryDialect
 import com.dhg0x.il2cpp.il2cpp.Il2CppBinary
 import com.dhg0x.il2cpp.il2cpp.Il2CppExecutor
 import com.dhg0x.il2cpp.index.DumpIndex
+import com.dhg0x.il2cpp.scripts.AnalysisScripts
 import com.dhg0x.il2cpp.io.ByteSource
 import com.dhg0x.il2cpp.metadata.EmbeddedMetadata
 import com.dhg0x.il2cpp.metadata.Metadata
@@ -221,6 +222,7 @@ object DumpPipeline {
                     ScriptWriter(executor).writeStringLiterals(it)
                 }
             }
+            if (outputs.script) writeScripts(outputDir, target, onLog)
             if (outputs.header) {
                 write(outputDir, "il2cpp.h", stage, onLog, check) { HeaderWriter(executor).write(it) }
             }
@@ -252,6 +254,13 @@ object DumpPipeline {
 
     private const val SANITY = 0xFAB11BAFL
     private const val HISTORY_KEEP = 5
+
+    /** ida_script.py, ghidra_script.py e frida_hooks.js, todos lendo o script.json. */
+    private fun writeScripts(outputDir: File, target: Il2CppTarget, onLog: (String) -> Unit) {
+        runCatching { AnalysisScripts.writeTo(outputDir, target.libraryName) }
+            .onSuccess { onLog("scripts: ${it.joinToString(", ") { file -> file.name }} (leem o script.json)") }
+            .onFailure { onLog("  AVISO: scripts nao gerados: ${it.message ?: it}") }
+    }
 
     /**
      * Indice do dump (index.tsv, para o visualizador) e comparacao com o dump
@@ -340,6 +349,8 @@ object DumpPipeline {
         game?.let { onLog("  pacote do jogo provavel: $it (${packages.getValue(it).size} tipos)") }
 
         write(outputDir, "SDK.h", stage, onLog, check) { UnrealSdkWriter(reflection, version).write(it) }
+        write(outputDir, "script.json", stage, onLog, check) { AnalysisScripts.writeUnrealScriptJson(reflection, it) }
+        writeScripts(outputDir, target, onLog)
     }
 
     /** Classes base que um jogo costuma estender; ajuda a apontar o pacote do jogo no log. */

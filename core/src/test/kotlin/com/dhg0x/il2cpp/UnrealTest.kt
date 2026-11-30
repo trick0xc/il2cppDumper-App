@@ -58,6 +58,14 @@ class UnrealTest {
                 File(System.getProperty("java.io.tmpdir"), "unreal-sdk.h").writeText(sdk)
                 assertTrue("class AActor : public UObject" in sdk)
                 assertTrue("bool bHidden : 1; // 0x80" in sdk)
+
+                val json = StringWriter()
+                com.dhg0x.il2cpp.scripts.AnalysisScripts.writeUnrealScriptJson(reflection, json)
+                assertTrue("\"Name\": \"UCharacterMovementComponent$\$SetMovementMode\"" in json.toString())
+                val scripts = File(System.getProperty("java.io.tmpdir"), "unreal-scripts").apply { mkdirs() }
+                val written = com.dhg0x.il2cpp.scripts.AnalysisScripts.writeTo(scripts, "libUE4.so")
+                assertEquals(3, written.size)
+                assertTrue("const LIB = \"libUE4.so\";" in File(scripts, "frida_hooks.js").readText())
             }
         } finally {
             staged.delete()
