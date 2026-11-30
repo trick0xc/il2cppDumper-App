@@ -25,7 +25,7 @@ fun CreditsScreen() {
     ) {
         Spacer(Modifier.height(48.dp))
 
-        Text("trickzqw", fontSize = 34.sp, fontWeight = FontWeight.Bold)
+        Text("dhg0x", fontSize = 34.sp, fontWeight = FontWeight.Bold)
 
         Spacer(Modifier.height(32.dp))
 
@@ -36,9 +36,7 @@ fun CreditsScreen() {
                     .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Link("github.com/trickhook")
-                Spacer(Modifier.height(10.dp))
-                Link("t.me/rootlocalhostt")
+                Link("github.com/dhg0x")
             }
         }
 
@@ -46,7 +44,7 @@ fun CreditsScreen() {
 
         Text("Atualizacoes", style = MaterialTheme.typography.labelMedium)
         Spacer(Modifier.height(6.dp))
-        Link("github.com/trickhook/il2cppDumper-App")
+        Link("github.com/dhg0x/il2cppDumper-App")
 
         Spacer(Modifier.height(36.dp))
         Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)

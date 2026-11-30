@@ -4,6 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// O APK sai como il2cppdumper-release.apk em vez de app-release.apk.
+base {
+    archivesName.set("il2cppdumper")
+}
+
 android {
     namespace = "com.trickhook.il2cppdumper"
     compileSdk = 35
