@@ -149,7 +149,9 @@ class TextureDecoderTest {
             "ETC2_RGBA1" to TextureFormat.ETC2_RGBA1, "ETC2_RGBA8" to TextureFormat.ETC2_RGBA8,
             "EAC_R" to TextureFormat.EAC_R, "EAC_R_SIGNED" to TextureFormat.EAC_R_SIGNED,
             "EAC_RG" to TextureFormat.EAC_RG, "EAC_RG_SIGNED" to TextureFormat.EAC_RG_SIGNED,
-            "DXT1" to TextureFormat.DXT1, "DXT5" to TextureFormat.DXT5, "BC4" to TextureFormat.BC4, "BC5" to TextureFormat.BC5
+            "DXT1" to TextureFormat.DXT1, "DXT5" to TextureFormat.DXT5, "BC4" to TextureFormat.BC4, "BC5" to TextureFormat.BC5,
+            // 8 blocos de cada um dos 8 modos do BC7
+            "BC7" to TextureFormat.BC7
         )
         for ((name, format) in formats) {
             val got = TextureDecoder.decodeRgba(format, 32, 32, resource("$name.in"))

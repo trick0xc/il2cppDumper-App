@@ -4,6 +4,7 @@ package com.dhg0x.il2cpp.unity
 object ClassIds {
     const val GAME_OBJECT = 1
     const val TEXTURE_2D = 28
+    const val MESH = 43
     const val TEXT_ASSET = 49
     const val AUDIO_CLIP = 83
     const val MONO_BEHAVIOUR = 114
