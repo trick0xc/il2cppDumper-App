@@ -173,6 +173,12 @@ fun formatDate(millis: Long): String =
 /** Chips curtos que resumem o alvo na lista. */
 fun Il2CppTarget.summaryChips(): List<Pair<String, Boolean>> = buildList {
     add(abi to false)
+    if (isUnreal) {
+        add("Unreal Engine" to true)
+        add("$libraryName ${formatBytes(librarySize)}" to false)
+        if (apkBytes > 0L) add("APK ${formatBytes(apkBytes)}" to false)
+        return@buildList
+    }
     add(
         (if (il2cppMerged) "IL2CPP + metadata no libunity"
         else if (metadataEmbedded) "metadata no libunity"

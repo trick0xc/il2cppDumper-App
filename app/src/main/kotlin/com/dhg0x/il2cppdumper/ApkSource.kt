@@ -42,6 +42,8 @@ data class Il2CppTarget(
     /** Enderecos das registrations informados pelo usuario; 0 = procurar. */
     val codeRegistration: Long = 0L,
     val metadataRegistration: Long = 0L,
+    /** [ENGINE_IL2CPP] ou [ENGINE_UNREAL]. */
+    val engine: String = ENGINE_IL2CPP,
     // So para mostrar na tela.
     val versionCode: Long = 0L,
     val targetSdk: Int = 0,
@@ -53,6 +55,11 @@ data class Il2CppTarget(
     /** Versao lida do cabecalho do metadata solto; 0 se nao deu para ler. */
     val metadataVersion: Int = 0
 )
+
+const val ENGINE_IL2CPP = "il2cpp"
+const val ENGINE_UNREAL = "unreal"
+
+val Il2CppTarget.isUnreal: Boolean get() = engine == ENGINE_UNREAL
 
 object ApkSource {
 
@@ -98,7 +105,8 @@ object ApkSource {
         val loose = findMetadata(apks)
         // Ultimo caso: so o libunity.so, com o IL2CPP linkado dentro dele.
         val merged = if (loose == null) findMergedUnity(info, apks) else null
-        val metadata = loose ?: merged?.let { it.containerOrPath() } ?: findEmbeddedHost(info, apks) ?: return null
+        val metadata = loose ?: merged?.let { it.containerOrPath() } ?: findEmbeddedHost(info, apks)
+            ?: return inspectUnreal(pm, info, apks)
         val library = merged ?: findLibrary(info, apks) ?: return null
 
         val packageInfo = runCatching { pm.getPackageInfo(info.packageName, 0) }.getOrNull()
@@ -272,6 +280,62 @@ object ApkSource {
             val unity = "lib/$abi/$UNITY_NAME"
             val apk = apks.firstOrNull { hasEntry(it, unity) } ?: continue
             if (apks.any { hasEntry(it, "lib/$abi/$LIBRARY_NAME") }) return apk to unity
+        }
+        return null
+    }
+
+    /**
+     * Jogo Unreal Engine: libUE4.so (ou libUnreal.so). O dump e o SDK estatico
+     * lido das tabelas de reflexao da lib.
+     */
+    private fun inspectUnreal(pm: PackageManager, info: ApplicationInfo, apks: List<String>): Il2CppTarget? {
+        val library = findUnrealLibrary(info, apks) ?: return null
+        val packageInfo = runCatching { pm.getPackageInfo(info.packageName, 0) }.getOrNull()
+        val versionCode = when {
+            packageInfo == null -> 0L
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> packageInfo.longVersionCode
+            else -> @Suppress("DEPRECATION") packageInfo.versionCode.toLong()
+        }
+        val (host, entry) = library.containerOrPath()
+        return Il2CppTarget(
+            packageName = info.packageName,
+            label = pm.getApplicationLabel(info).toString(),
+            versionName = packageInfo?.versionName.orEmpty(),
+            abi = library.abi,
+            libraryPath = library.path,
+            librarySource = library.source,
+            libraryName = library.name,
+            libraryReason = library.reason,
+            librarySize = library.size.takeIf { it > 0L } ?: entrySize(library.source, library.path),
+            metadataSource = host,
+            metadataEntry = entry,
+            apks = apks,
+            versionCode = versionCode,
+            targetSdk = info.targetSdkVersion,
+            lastUpdate = packageInfo?.lastUpdateTime ?: 0L,
+            apkBytes = apks.sumOf { File(it).length() },
+            engine = ENGINE_UNREAL
+        )
+    }
+
+    private val UNREAL_NAMES = listOf("libUE4.so", "libUnreal.so", "libUE5.so")
+
+    private fun findUnrealLibrary(info: ApplicationInfo, apks: List<String>): LibraryLocation? {
+        val dir = info.nativeLibraryDir?.let { File(it) }
+        if (dir != null) {
+            for (name in UNREAL_NAMES) {
+                val file = File(dir, name)
+                if (file.canRead() && file.length() > 0) {
+                    return LibraryLocation(dir.name, file.absolutePath, "", name, "Unreal Engine ($name)", file.length())
+                }
+            }
+        }
+        for (abi in abiOrder) {
+            for (name in UNREAL_NAMES) {
+                val entry = "lib/$abi/$name"
+                val apk = apks.firstOrNull { hasEntry(it, entry) } ?: continue
+                return LibraryLocation(abi, entry, apk, name, "Unreal Engine ($name)", 0L)
+            }
         }
         return null
     }

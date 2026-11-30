@@ -80,6 +80,8 @@ data class ManualState(
     val busy: String = "",
     val library: PickedFile? = null,
     val libraryAbi: String = "",
+    /** "4.22" quando a lib escolhida e Unreal Engine; vazio para IL2CPP. */
+    val unrealVersion: String = "",
     val metadata: PickedFile? = null,
     val metadataVersion: Int = 0,
     val dumped: Boolean = false,
@@ -171,6 +173,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                 error = "",
                 library = library,
                 libraryAbi = library?.let { file -> ManualFiles.elfAbi(file.path) }.orEmpty(),
+                unrealVersion = library?.let { file -> ManualFiles.unrealVersion(file.path) }.orEmpty(),
                 metadata = metadata,
                 metadataVersion = metadata?.let { file -> ManualFiles.metadataVersion(file.path) } ?: 0
             )
@@ -199,7 +202,9 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                         _manual.update { it.copy(busy = "", library = null, error = "${picked.name} nao e um ELF (.so)") }
                         return@launch
                     }
-                    _manual.update { it.copy(busy = "", library = picked, libraryAbi = abi) }
+                    _manual.update { it.copy(busy = "Verificando a lib...") }
+                    val unreal = ManualFiles.unrealVersion(picked.path).orEmpty()
+                    _manual.update { it.copy(busy = "", library = picked, libraryAbi = abi, unrealVersion = unreal) }
                 } else {
                     val version = ManualFiles.metadataVersion(picked.path)
                     _manual.update {
@@ -236,7 +241,8 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
             val code = ManualFiles.parseAddress(current.codeRegistration, "CodeRegistration")
             val meta = ManualFiles.parseAddress(current.metadataRegistration, "MetadataRegistration")
             if ((code == 0L) != (meta == 0L)) throw IllegalArgumentException("informe as duas registrations ou nenhuma")
-            val metadata = current.metadata
+            val unreal = current.unrealVersion.isNotEmpty()
+            val metadata = if (unreal) null else current.metadata
             val id = library.name.substringBeforeLast('.').filter { it.isLetterOrDigit() || it in "._-" }.ifEmpty { "lib" }
             val target = Il2CppTarget(
                 packageName = "manual.$id",
@@ -250,9 +256,10 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                 librarySize = library.size,
                 metadataSource = metadata?.path ?: library.path,
                 metadataEntry = "",
-                metadataEmbedded = metadata == null,
+                metadataEmbedded = !unreal && metadata == null,
                 // Sem metadata escolhido, ele e procurado dentro da propria lib.
-                il2cppMerged = metadata == null,
+                il2cppMerged = !unreal && metadata == null,
+                engine = if (unreal) ENGINE_UNREAL else ENGINE_IL2CPP,
                 metadataBytes = metadata?.size ?: 0L,
                 metadataVersion = current.metadataVersion,
                 manual = true,
@@ -413,7 +420,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     fun openAssets() {
         val target = _state.value.selected ?: return
         // Os assets saem dos APKs; com arquivos soltos nao ha de onde.
-        if (target.manual) return
+        if (target.manual || target.isUnreal) return
         if (assetsJob?.isActive == true) return
         closeExtractor()
         _assets.value = AssetsState(open = true, busy = true, stage = "Listando os assets", exportable = UnityAssetExtractor.EXPORTABLE_CLASSES)
@@ -527,6 +534,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openAnalysis() {
         val target = _state.value.selected ?: return
+        if (target.isUnreal) return
         if (_state.value.running) return
         if (session != null && session?.target?.packageName != target.packageName) releaseSession()
         _analysis.value = AnalysisState(open = true, busy = analyzer == null, status = "Preparando a analise")

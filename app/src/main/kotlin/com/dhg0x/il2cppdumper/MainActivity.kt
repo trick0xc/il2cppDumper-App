@@ -375,7 +375,17 @@ private fun TargetPanel(
             }
         }
 
-        if (!target.manual) SectionCard("IL2CPP") {
+        if (target.isUnreal) SectionCard("Unreal Engine") {
+            InfoRow("Biblioteca", "${target.libraryName}  ${formatBytes(target.librarySize)}")
+            InfoRow("Origem", target.librarySource.ifEmpty { "extraida no aparelho" }, mono = target.librarySource.isNotEmpty())
+            InfoRow("Caminho", target.libraryPath, mono = true)
+            Text(
+                "O dump le as tabelas de reflexao da lib (UE 4.22 ou mais novo) e gera SDK.h com classes, " +
+                    "structs, enums, offsets e o endereco das funcoes nativas. Nao precisa abrir o jogo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else if (!target.manual) SectionCard("IL2CPP") {
             InfoRow("Biblioteca", "${target.libraryName}  ${formatBytes(target.librarySize)}")
             InfoRow("Por que", target.libraryReason)
             InfoRow("Origem", target.librarySource.ifEmpty { "extraida no aparelho" }, mono = target.librarySource.isNotEmpty())
@@ -394,7 +404,10 @@ private fun TargetPanel(
             }
         }
 
-        SectionCard("Gerar") {
+        if (target.isUnreal) SectionCard("Gerar") {
+            Text("SDK.h", style = MaterialTheme.typography.bodyMedium)
+            Toggle("Processo separado (sem memoria, morre so o dump)", state.separateProcess, onSeparate)
+        } else SectionCard("Gerar") {
             val outputs = state.outputs
             Toggle("dump.cs", outputs.dumpCs) { onOutputs(outputs.copy(dumpCs = it)) }
             Toggle("script.json + stringliteral.json", outputs.script) { onOutputs(outputs.copy(script = it)) }
@@ -411,8 +424,8 @@ private fun TargetPanel(
             Text("Dumpar")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = onAnalyze, modifier = Modifier.weight(1f)) { Text("Analisar codigo") }
-            if (!target.manual) OutlinedButton(onClick = onAssets, modifier = Modifier.weight(1f)) { Text("Assets") }
+            if (!target.isUnreal) OutlinedButton(onClick = onAnalyze, modifier = Modifier.weight(1f)) { Text("Analisar codigo") }
+            if (!target.manual && !target.isUnreal) OutlinedButton(onClick = onAssets, modifier = Modifier.weight(1f)) { Text("Assets") }
         }
         Spacer(Modifier.height(8.dp))
     }
@@ -462,8 +475,8 @@ private fun RunPanel(
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = onBack) { Text("Voltar") }
-                if (state.succeeded) Button(onClick = onAnalyze) { Text("Analisar codigo") }
-                if (state.succeeded && state.selected?.manual != true) OutlinedButton(onClick = onAssets) { Text("Assets") }
+                if (state.succeeded && state.selected?.isUnreal != true) Button(onClick = onAnalyze) { Text("Analisar codigo") }
+                if (state.succeeded && state.selected?.manual != true && state.selected?.isUnreal != true) OutlinedButton(onClick = onAssets) { Text("Assets") }
             }
         }
     }

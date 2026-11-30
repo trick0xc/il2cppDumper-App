@@ -100,6 +100,13 @@ object ManualFiles {
         }
     }.getOrNull()
 
+    /** "4.22" se a lib e Unreal Engine (pela string de build), ou null. */
+    fun unrealVersion(path: String): String? = runCatching {
+        com.dhg0x.il2cpp.io.MappedByteSource.readOnly(File(path)).use {
+            com.dhg0x.il2cpp.unreal.UnrealReflection.engineVersion(it)
+        }
+    }.getOrNull()
+
     /** Versao do metadata pelo cabecalho (em claro ou XOR de 1 byte); 0 se nao der. */
     fun metadataVersion(path: String): Int = runCatching {
         RandomAccessFile(path, "r").use { file ->

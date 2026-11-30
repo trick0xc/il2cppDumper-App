@@ -298,6 +298,7 @@ class DumpService : Service() {
                 putExtra("t.metadataEmbedded", target.metadataEmbedded)
                 putExtra("t.il2cppMerged", target.il2cppMerged)
                 putExtra("t.manual", target.manual)
+                putExtra("t.engine", target.engine)
                 putExtra("t.dumpBase", target.dumpBase)
                 putExtra("t.codeRegistration", target.codeRegistration)
                 putExtra("t.metadataRegistration", target.metadataRegistration)
@@ -326,6 +327,7 @@ class DumpService : Service() {
                 metadataEmbedded = intent.getBooleanExtra("t.metadataEmbedded", false),
                 il2cppMerged = intent.getBooleanExtra("t.il2cppMerged", false),
                 manual = intent.getBooleanExtra("t.manual", false),
+                engine = intent.getStringExtra("t.engine") ?: ENGINE_IL2CPP,
                 dumpBase = intent.getLongExtra("t.dumpBase", 0L),
                 codeRegistration = intent.getLongExtra("t.codeRegistration", 0L),
                 metadataRegistration = intent.getLongExtra("t.metadataRegistration", 0L)

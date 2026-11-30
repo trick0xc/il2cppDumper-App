@@ -10,6 +10,9 @@ import com.dhg0x.il2cpp.metadata.EmbeddedMetadata
 import com.dhg0x.il2cpp.metadata.Metadata
 import com.dhg0x.il2cpp.standoff.StandoffBinary
 import com.dhg0x.il2cpp.standoff.StandoffMetadata
+import com.dhg0x.il2cpp.unreal.UnrealImage
+import com.dhg0x.il2cpp.unreal.UnrealReflection
+import com.dhg0x.il2cpp.unreal.UnrealSdkWriter
 import com.dhg0x.il2cpp.output.DumpOptions
 import com.dhg0x.il2cpp.output.DummyDllWriter
 import com.dhg0x.il2cpp.output.DumpWriter
@@ -87,9 +90,17 @@ object DumpPipeline {
         var kept: DumpSession? = null
         try {
             stage("Preparando a biblioteca")
-            onLog("host IL2CPP: ${target.libraryName} - ${target.libraryReason}")
+            onLog("${if (target.isUnreal) "lib Unreal" else "host IL2CPP"}: ${target.libraryName} - ${target.libraryReason}")
             library = ApkSource.openLibrary(target, cacheDir, onLog)
             onLog("${target.libraryName}  ${library.size} bytes  ${target.abi}")
+
+            if (target.isUnreal) {
+                dumpUnreal(target, library, outputDir, stage, onLog, check)
+                onLog("Total ${(System.currentTimeMillis() - started) / 1000}s")
+                onLog(outputDir.absolutePath)
+                stage("Concluido")
+                return null
+            }
 
             stage("Desempacotando")
             val unpack = SourceProtector.unpack(library)
@@ -235,6 +246,51 @@ object DumpPipeline {
     }
 
     private const val SANITY = 0xFAB11BAFL
+
+    /**
+     * Unreal Engine 4.22+: le as tabelas de reflexao que o UnrealHeaderTool deixa
+     * no libUE4.so (classes, structs, enums, propriedades com offset e funcoes
+     * nativas) e escreve SDK.h. Nao precisa do jogo rodando.
+     */
+    private fun dumpUnreal(
+        target: Il2CppTarget,
+        library: ByteSource,
+        outputDir: File,
+        stage: (String) -> Unit,
+        onLog: (String) -> Unit,
+        check: () -> Unit
+    ) {
+        stage("Lendo o ELF")
+        val elf = if (target.dumpBase != 0L) ElfImage.parseDump(library, target.dumpBase) else ElfImage.parse(library)
+        elf.applyRelocations()
+        elf.relocationErrors.forEach { onLog("  AVISO: $it") }
+        onLog("ELF ${if (elf.is64) 64 else 32} bits, relocacoes ${elf.relocationFormat.ifEmpty { "RELA" }}")
+        if (!elf.is64) onLog("  AVISO: so arm64 foi conferido; uma lib de 32 bits provavelmente nao vai sair")
+        val image = UnrealImage(elf)
+        val version = UnrealReflection.engineVersion(image, library)
+        onLog("Unreal Engine ${version ?: "(versao nao achada)"}")
+        version?.substringAfter('.')?.toIntOrNull()?.let { minor ->
+            if (version.startsWith("4.") && minor < 22) {
+                onLog("  AVISO: antes do 4.22 a reflexao nao fica em tabelas estaticas; o SDK deve sair vazio ou incompleto")
+            }
+        }
+
+        stage("Lendo a reflexao")
+        val reflection = UnrealReflection.read(image, check)
+        reflection.notes.forEach { onLog("  $it") }
+        if (reflection.types.isEmpty()) {
+            throw IllegalStateException("nenhuma tabela de reflexao achada (versao do Unreal nao suportada ou lib protegida)")
+        }
+        val packages = reflection.types.groupBy { it.packageName }
+        val game = packages.keys.filter { it.startsWith("/Script/") }
+            .maxByOrNull { pkg -> packages.getValue(pkg).count { it.kind == UnrealReflection.Kind.CLASS && it.superName in GAME_BASES } }
+        game?.let { onLog("  pacote do jogo provavel: $it (${packages.getValue(it).size} tipos)") }
+
+        write(outputDir, "SDK.h", stage, onLog, check) { UnrealSdkWriter(reflection, version).write(it) }
+    }
+
+    /** Classes base que um jogo costuma estender; ajuda a apontar o pacote do jogo no log. */
+    private val GAME_BASES = setOf("ACharacter", "APawn", "AGameModeBase", "AGameMode", "APlayerController", "AActor")
 
     /**
      * Metadata de um jogo sem libil2cpp.so: esta dentro do libunity.so. Primeiro o

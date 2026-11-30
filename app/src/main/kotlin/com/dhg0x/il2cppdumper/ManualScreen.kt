@@ -78,13 +78,14 @@ fun ManualScreen(
             Text(state.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
 
-        SectionCard("Biblioteca IL2CPP") {
+        SectionCard("Biblioteca") {
             Text(
-                "libil2cpp.so, ou libunity.so quando o IL2CPP vem dentro dela (Standoff 2)",
+                "libil2cpp.so, libunity.so (IL2CPP embutido, Standoff 2) ou libUE4.so (Unreal Engine)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            PickedRow(state.library, extra = state.libraryAbi)
+            PickedRow(state.library, extra = listOf(state.libraryAbi, state.unrealVersion.takeIf { it.isNotEmpty() }?.let { "Unreal Engine $it" }.orEmpty())
+                .filter { it.isNotEmpty() }.joinToString("  ·  "))
             OutlinedButton(onClick = onPickLibrary, enabled = idle) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
@@ -92,7 +93,7 @@ fun ManualScreen(
             }
         }
 
-        SectionCard("global-metadata.dat") {
+        if (state.unrealVersion.isEmpty()) SectionCard("global-metadata.dat") {
             Text(
                 "Opcional. Sem ele, o metadata e procurado dentro da lib.",
                 style = MaterialTheme.typography.bodySmall,
