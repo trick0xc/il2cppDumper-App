@@ -18,6 +18,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import com.dhg0x.il2cpp.index.DumpIndex
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +76,21 @@ data class AssetsState(
     val log: List<String> = emptyList(),
     val outputDir: String = "",
     val listed: Boolean = false
+)
+
+/** Tela de explorar o ultimo dump (indice). */
+data class ViewerState(
+    val open: Boolean = false,
+    val busy: Boolean = false,
+    val status: String = "",
+    val query: String = "",
+    val results: List<DumpIndex.Entry> = emptyList(),
+    /** Tipo aberto (lista de membros) ou null. */
+    val owner: String? = null,
+    val members: List<DumpIndex.Entry> = emptyList(),
+    /** Linhas do diff.txt quando aberto. */
+    val diff: List<String>? = null,
+    val hasDiff: Boolean = false
 )
 
 /** Tela de arquivos escolhidos a mao. */
@@ -137,6 +153,10 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
 
     private var scannedOnce = false
 
+    private val _viewer = MutableStateFlow(ViewerState())
+    val viewer: StateFlow<ViewerState> = _viewer.asStateFlow()
+    private var viewerJob: Job? = null
+
     private val _manual = MutableStateFlow(ManualState())
     val manual: StateFlow<ManualState> = _manual.asStateFlow()
     private var manualJob: Job? = null
@@ -163,6 +183,66 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun select(target: Il2CppTarget) = _state.update { it.copy(selected = target) }
+
+    // ---- Explorar o dump ----
+
+    private fun viewerFiles(): Pair<File, File>? {
+        val target = _state.value.selected ?: return null
+        val dir = outputDirFor(target)
+        return File(dir, DumpPipeline.INDEX_NAME) to File(dir, DumpPipeline.DIFF_NAME)
+    }
+
+    fun openViewer() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (index, diff) = viewerFiles() ?: return@launch
+            _viewer.value = ViewerState(
+                open = true,
+                hasDiff = diff.isFile,
+                status = if (index.isFile) "Indice de ${formatBytes(index.length())}. Busque por nome." else "Ainda nao ha dump deste jogo com indice; rode o dump primeiro."
+            )
+        }
+    }
+
+    fun closeViewer() {
+        viewerJob?.cancel()
+        _viewer.value = ViewerState()
+    }
+
+    fun searchIndex(query: String) {
+        viewerJob?.cancel()
+        _viewer.update { it.copy(query = query, busy = true) }
+        viewerJob = viewModelScope.launch(Dispatchers.IO) {
+            val (index, _) = viewerFiles() ?: return@launch
+            if (!index.isFile) { _viewer.update { it.copy(busy = false) }; return@launch }
+            val context = coroutineContext
+            val found = runCatching { DumpIndex.search(index, query) { context.ensureActive() } }.getOrDefault(emptyList())
+            _viewer.update {
+                it.copy(busy = false, results = found, status = "${found.size} resultados para \"$query\"" + if (found.size >= 500) " (primeiros 500)" else "")
+            }
+        }
+    }
+
+    fun openViewerType(owner: String) {
+        viewerJob?.cancel()
+        _viewer.update { it.copy(busy = true) }
+        viewerJob = viewModelScope.launch(Dispatchers.IO) {
+            val (index, _) = viewerFiles() ?: return@launch
+            val members = runCatching { DumpIndex.members(index, owner) }.getOrDefault(emptyList())
+            _viewer.update { it.copy(busy = false, owner = owner, members = members, status = "${members.size - 1} membros") }
+        }
+    }
+
+    fun openViewerDiff() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (_, diff) = viewerFiles() ?: return@launch
+            if (!diff.isFile) return@launch
+            // Um diff enorme (troca de versao grande) fica legivel pelos primeiros milhares.
+            val lines = diff.bufferedReader().useLines { it.take(5000).toList() }
+            _viewer.update { it.copy(diff = lines, status = lines.getOrNull(1)?.removePrefix("// ").orEmpty()) }
+        }
+    }
+
+    fun viewerBack() = _viewer.update { it.copy(owner = null, members = emptyList(), diff = null) }
 
     // ---- Compartilhar / salvar o resultado ----
 
@@ -451,6 +531,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                         dummyDllAttributes = readDummyDllAttributes(),
                         checkCancelled = { context.ensureActive() },
                         outputs = outputs,
+                        historyDir = DumpPipeline.historyDirFor(getApplication<Application>().filesDir, target),
                         onStage = { stage ->
                             Log.i(TAG, "stage: $stage")
                             _state.update { it.copy(stage = stage) }

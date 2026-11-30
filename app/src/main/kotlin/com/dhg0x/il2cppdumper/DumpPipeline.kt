@@ -5,6 +5,7 @@ import com.dhg0x.il2cpp.elf.UnreliableRanges
 import com.dhg0x.il2cpp.il2cpp.BinaryDialect
 import com.dhg0x.il2cpp.il2cpp.Il2CppBinary
 import com.dhg0x.il2cpp.il2cpp.Il2CppExecutor
+import com.dhg0x.il2cpp.index.DumpIndex
 import com.dhg0x.il2cpp.io.ByteSource
 import com.dhg0x.il2cpp.metadata.EmbeddedMetadata
 import com.dhg0x.il2cpp.metadata.Metadata
@@ -69,7 +70,9 @@ object DumpPipeline {
          * true: devolve a sessao aberta (ELF, metadata, binario) para a analise de
          * codigo usar sem carregar tudo de novo; quem recebe tem que fechar.
          */
-        keepSession: Boolean = false
+        keepSession: Boolean = false,
+        /** Onde guardar o indice de cada versao para comparar com a proxima; null = nao guardar. */
+        historyDir: File? = null
     ): DumpSession? {
         outputDir.mkdirs()
         val meter = MemoryMeter()
@@ -96,6 +99,7 @@ object DumpPipeline {
 
             if (target.isUnreal) {
                 dumpUnreal(target, library, outputDir, stage, onLog, check)
+                indexAndCompare(outputDir, "SDK.h", target, historyDir, stage, onLog)
                 onLog("Total ${(System.currentTimeMillis() - started) / 1000}s")
                 onLog(outputDir.absolutePath)
                 stage("Concluido")
@@ -220,6 +224,7 @@ object DumpPipeline {
             if (outputs.header) {
                 write(outputDir, "il2cpp.h", stage, onLog, check) { HeaderWriter(executor).write(it) }
             }
+            if (outputs.dumpCs) indexAndCompare(outputDir, "dump.cs", target, historyDir, stage, onLog)
             if (outputs.dummyDll) {
                 writeDummyDll(outputDir, executor, dummyDllAttributes, stage, onLog, check)
             }
@@ -246,6 +251,54 @@ object DumpPipeline {
     }
 
     private const val SANITY = 0xFAB11BAFL
+    private const val HISTORY_KEEP = 5
+
+    /**
+     * Indice do dump (index.tsv, para o visualizador) e comparacao com o dump
+     * anterior do mesmo jogo (diff.txt). O historico guarda as ultimas versoes.
+     */
+    private fun indexAndCompare(
+        outputDir: File,
+        sourceName: String,
+        target: Il2CppTarget,
+        historyDir: File?,
+        stage: (String) -> Unit,
+        onLog: (String) -> Unit
+    ) {
+        val source = File(outputDir, sourceName)
+        if (!source.isFile) return
+        stage("Indexando")
+        val index = File(outputDir, INDEX_NAME)
+        val entries = runCatching { DumpIndex.build(source, index) }.getOrElse {
+            onLog("  AVISO: indice nao gerado: ${it.message ?: it}")
+            return
+        }
+        onLog("$INDEX_NAME  $entries entradas")
+        if (historyDir == null) return
+        historyDir.mkdirs()
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())
+        val version = target.versionName.ifEmpty { "sem-versao" }.filter { it.isLetterOrDigit() || it in "._-" }
+        val previous = historyDir.listFiles { f -> f.name.endsWith(".tsv") }?.maxByOrNull { it.lastModified() }
+        val snapshot = File(historyDir, "${version}_$stamp.tsv")
+        index.copyTo(snapshot, overwrite = true)
+        if (previous != null) {
+            val diffFile = File(outputDir, DIFF_NAME)
+            val summary = diffFile.bufferedWriter().use { out ->
+                DumpIndex.diff(previous, snapshot, out, previous.nameWithoutExtension, snapshot.nameWithoutExtension)
+            }
+            onLog("comparado com ${previous.nameWithoutExtension}: $summary (${diffFile.name})")
+        } else {
+            File(outputDir, DIFF_NAME).delete()
+            onLog("primeiro dump guardado no historico; o proximo vai ser comparado com este")
+        }
+        historyDir.listFiles { f -> f.name.endsWith(".tsv") }?.sortedByDescending { it.lastModified() }
+            ?.drop(HISTORY_KEEP)?.forEach { it.delete() }
+    }
+
+    const val INDEX_NAME = "index.tsv"
+    const val DIFF_NAME = "diff.txt"
+
+    fun historyDirFor(filesDir: File, target: Il2CppTarget) = File(filesDir, "historico/${target.packageName}")
 
     /**
      * Unreal Engine 4.22+: le as tabelas de reflexao que o UnrealHeaderTool deixa

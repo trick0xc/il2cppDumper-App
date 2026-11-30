@@ -103,6 +103,7 @@ class DumpService : Service() {
                 dummyDllAttributes = readDummyDllAttributes(),
                 checkCancelled = { if (cancelled) throw CancellationException("cancelado pelo usuario") },
                 outputs = outputs,
+                historyDir = DumpPipeline.historyDirFor(filesDir, target),
                 onStage = { name ->
                     Log.i(TAG, "stage: $name")
                     file?.println("== $name")

@@ -123,6 +123,7 @@ fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewMo
     val analysis by model.analysis.collectAsStateWithLifecycle()
     val assets by model.assets.collectAsStateWithLifecycle()
     val manual by model.manual.collectAsStateWithLifecycle()
+    val viewer by model.viewer.collectAsStateWithLifecycle()
     val pickLibrary = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(model::importLibrary)
     }
@@ -185,6 +186,14 @@ fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewMo
             }
             when {
                 state.scanning -> Centered { CircularProgressIndicator() }
+                viewer.open -> ViewerScreen(
+                    state = viewer,
+                    onSearch = model::searchIndex,
+                    onOpenType = model::openViewerType,
+                    onBackToResults = model::viewerBack,
+                    onOpenDiff = model::openViewerDiff,
+                    onClose = model::closeViewer
+                )
                 manual.open -> ManualScreen(
                     state = manual,
                     onPickLibrary = { pickLibrary.launch(arrayOf("*/*")) },
@@ -220,6 +229,7 @@ fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewMo
                         state, onCancel = model::cancel, onBack = model::reset,
                         onAnalyze = model::openAnalysis, onAssets = model::openAssets,
                         onShare = model::shareOutput,
+                        onExplore = model::openViewer,
                         onSave = { saveZip.launch(model.suggestedZipName()) }
                     )
                 state.selected != null -> TargetPanel(
@@ -229,7 +239,8 @@ fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewMo
                     onOutputs = model::setOutputs,
                     onSeparate = model::setSeparateProcess,
                     onAnalyze = model::openAnalysis,
-                    onAssets = model::openAssets
+                    onAssets = model::openAssets,
+                    onExplore = model::openViewer
                 )
                 else -> TargetList(state, onPick = model::select, onRescan = model::scan, onManual = model::openManual)
             }
@@ -368,7 +379,8 @@ private fun TargetPanel(
     onOutputs: (DumpOutputs) -> Unit,
     onSeparate: (Boolean) -> Unit,
     onAnalyze: () -> Unit,
-    onAssets: () -> Unit
+    onAssets: () -> Unit,
+    onExplore: () -> Unit
 ) {
     val target = state.selected ?: return
     Column(
@@ -464,6 +476,11 @@ private fun TargetPanel(
             Spacer(Modifier.width(8.dp))
             Text("Dumpar")
         }
+        OutlinedButton(onClick = onExplore, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Search, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("Explorar ultimo dump")
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (!target.isUnreal) OutlinedButton(onClick = onAnalyze, modifier = Modifier.weight(1f)) { Text("Analisar codigo") }
             if (!target.manual && !target.isUnreal) OutlinedButton(onClick = onAssets, modifier = Modifier.weight(1f)) { Text("Assets") }
@@ -483,7 +500,8 @@ private fun RunPanel(
     onAnalyze: () -> Unit,
     onAssets: () -> Unit,
     onShare: () -> Unit,
-    onSave: () -> Unit
+    onSave: () -> Unit,
+    onExplore: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Text(state.stage, style = MaterialTheme.typography.titleMedium)
@@ -533,6 +551,12 @@ private fun RunPanel(
                         Spacer(Modifier.width(6.dp))
                         Text("Salvar .zip")
                     }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = onExplore, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Search, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Explorar dump")
                 }
                 Spacer(Modifier.height(8.dp))
             }
