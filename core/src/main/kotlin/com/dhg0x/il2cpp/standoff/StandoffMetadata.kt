@@ -127,6 +127,28 @@ object StandoffMetadata {
         return result
     }
 
+    /** Confere se [profile] fecha com o blob em [base], sem converter; lanca [LayoutMismatch] se nao. */
+    fun verify(host: ByteSource, base: Long, profile: StandoffProfile) {
+        val sections = readSections(host, base, profile)
+        checkWidths(sections)
+        validate(Blob(host, base), sections, profile)
+    }
+
+    private fun checkWidths(sections: List<Found>) {
+        val ioffsets = sections[S_INTERFACE_OFFSETS]
+        val typeIndexWidth = if (ioffsets.count > 0) (ioffsets.bytes / ioffsets.count).toInt() - 4 else 4
+        val widths = Widths(
+            typeDef = indexWidth(sections[S_TYPE_DEFS].count),
+            container = indexWidth(sections[S_GENERIC_CONTAINERS].count),
+            parameter = indexWidth(sections[S_PARAMETERS].count),
+            type = typeIndexWidth
+        )
+        // As posicoes dos campos valem para estas larguras.
+        if (widths != Widths(2, 2, 4, 4)) {
+            throw LayoutMismatch("larguras de indice inesperadas: $widths (esta build usa typeDef=2 container=2 parameter=4 type=4)")
+        }
+    }
+
     /** Converte o blob em [base] para um global-metadata.dat v31 padrao. */
     fun convert(
         host: ByteSource,
@@ -141,20 +163,7 @@ object StandoffMetadata {
         val blob = Blob(host, base)
 
         val typeDefCount = sections[S_TYPE_DEFS].count
-        val containerCount = sections[S_GENERIC_CONTAINERS].count
-        val parameterCount = sections[S_PARAMETERS].count
-        val ioffsets = sections[S_INTERFACE_OFFSETS]
-        val typeIndexWidth = if (ioffsets.count > 0) (ioffsets.bytes / ioffsets.count).toInt() - 4 else 4
-        val widths = Widths(
-            typeDef = indexWidth(typeDefCount),
-            container = indexWidth(containerCount),
-            parameter = indexWidth(parameterCount),
-            type = typeIndexWidth
-        )
-        // As posicoes dos campos abaixo valem para estas larguras.
-        if (widths != Widths(2, 2, 4, 4)) {
-            throw LayoutMismatch("larguras de indice inesperadas: $widths (esta build usa typeDef=2 container=2 parameter=4 type=4)")
-        }
+        checkWidths(sections)
         notes += "metadata v39 do Standoff: ${typeDefCount} tipos, ${sections[S_METHODS].count} metodos, " +
             "${sections[S_FIELDS].count} campos, indices de 2 bytes para tipos e containers"
 
@@ -201,6 +210,10 @@ object StandoffMetadata {
                     records(blob, found, 16) { r, o -> for (x in f) o.i(r.u32(x)) }
                 }
                 S_TYPE_DEFS -> convertTypeDefinitions(blob, found, sections, p)
+                S_INTERFACE_OFFSETS -> twoInts(blob, found, p.pairOrDefault("interfaceOffsets", "type", "offset"))
+                S_FIELD_REFS -> twoInts(blob, found, p.pairOrDefault("fieldRefs", "type", "field"))
+                S_ATTR_RANGES -> twoInts(blob, found, p.pairOrDefault("attributeDataRange", "token", "offset"))
+                S_UNRESOLVED_RANGES -> twoInts(blob, found, p.pairOrDefault("unresolvedVirtualCallParameterRanges", "start", "length"))
                 S_IMAGES -> {
                     val f = p.fields("images", "name", "assembly", "typeStart", "typeCount", "exportedTypeStart", "exportedTypeCount",
                         "entryPoint", "token", "caStart", "caCount")
@@ -301,6 +314,9 @@ object StandoffMetadata {
             o.i(bitfield); o.i(r.u32(f[24]))
         }
     }
+
+    private fun twoInts(blob: Blob, found: Found, f: IntArray): ByteArray =
+        records(blob, found, 8) { r, o -> o.i(r.u32(f[0])); o.i(r.u32(f[1])) }
 
     private fun threeInts(blob: Blob, found: Found, f: IntArray): ByteArray =
         records(blob, found, 12) { r, o -> o.i(r.u32(f[0])); o.i(r.u32(f[1])); o.i(r.u32(f[2])) }
