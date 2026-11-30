@@ -29,7 +29,17 @@ data class Il2CppTarget(
      * O metadata nao vem solto: esta dentro de [metadataSource] (o libunity.so
      * extraido, ou o APK com [metadataEntry] apontando para ele). Standoff 2.
      */
-    val metadataEmbedded: Boolean = false
+    val metadataEmbedded: Boolean = false,
+    // So para mostrar na tela.
+    val versionCode: Long = 0L,
+    val targetSdk: Int = 0,
+    val lastUpdate: Long = 0L,
+    /** Soma do APK base e dos splits. */
+    val apkBytes: Long = 0L,
+    /** Tamanho do global-metadata.dat solto; 0 se embutido ou desconhecido. */
+    val metadataBytes: Long = 0L,
+    /** Versao lida do cabecalho do metadata solto; 0 se nao deu para ler. */
+    val metadataVersion: Int = 0
 )
 
 object ApkSource {
@@ -77,9 +87,18 @@ object ApkSource {
         val metadata = loose ?: findEmbeddedHost(info, apks) ?: return null
         val library = findLibrary(info, apks) ?: return null
 
-        val versionName = runCatching {
-            pm.getPackageInfo(info.packageName, 0).versionName
-        }.getOrNull().orEmpty()
+        val packageInfo = runCatching { pm.getPackageInfo(info.packageName, 0) }.getOrNull()
+        val versionName = packageInfo?.versionName.orEmpty()
+        val versionCode = when {
+            packageInfo == null -> 0L
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> packageInfo.longVersionCode
+            else -> @Suppress("DEPRECATION") packageInfo.versionCode.toLong()
+        }
+        val (metadataBytes, metadataVersion) =
+            if (loose != null) peekMetadata(loose.first, loose.second) else 0L to 0
+        // Lib dentro do APK: o tamanho vem da entrada do zip.
+        val librarySize = library.size.takeIf { it > 0L }
+            ?: entrySize(library.source, library.path)
 
         return Il2CppTarget(
             packageName = info.packageName,
@@ -90,11 +109,17 @@ object ApkSource {
             librarySource = library.source,
             libraryName = library.name,
             libraryReason = library.reason,
-            librarySize = library.size,
+            librarySize = librarySize,
             metadataSource = metadata.first,
             metadataEntry = metadata.second,
             apks = apks,
-            metadataEmbedded = loose == null
+            metadataEmbedded = loose == null,
+            versionCode = versionCode,
+            targetSdk = info.targetSdkVersion,
+            lastUpdate = packageInfo?.lastUpdateTime ?: 0L,
+            apkBytes = apks.sumOf { File(it).length() },
+            metadataBytes = metadataBytes,
+            metadataVersion = metadataVersion
         )
     }
 
@@ -232,6 +257,42 @@ object ApkSource {
         }
         return null
     }
+
+    /** Tamanho e versao do metadata solto, lendo so os 8 primeiros bytes. */
+    private fun peekMetadata(apk: String, entry: String): Pair<Long, Int> = runCatching {
+        ZipFile(apk).use { zip ->
+            val found = zip.getEntry(entry) ?: return@use 0L to 0
+            val head = ByteArray(8)
+            val read = zip.getInputStream(found).use { input -> input.readNBytesCompat(head) }
+            var version = 0
+            if (read == 8) {
+                // Em claro ou com XOR de um byte (o Metadata desfaz os dois).
+                val key = (head[0].toInt() xor 0xAF) and 0xFF
+                val magicOk = ((head[1].toInt() xor key) and 0xFF) == 0x1B &&
+                    ((head[2].toInt() xor key) and 0xFF) == 0xB1 &&
+                    ((head[3].toInt() xor key) and 0xFF) == 0xFA
+                if (magicOk) {
+                    for (i in 0 until 4) version = version or (((head[4 + i].toInt() xor key) and 0xFF) shl (8 * i))
+                    if (version !in 1..99) version = 0
+                }
+            }
+            found.size.coerceAtLeast(0L) to version
+        }
+    }.getOrDefault(0L to 0)
+
+    private fun java.io.InputStream.readNBytesCompat(into: ByteArray): Int {
+        var total = 0
+        while (total < into.size) {
+            val n = read(into, total, into.size - total)
+            if (n <= 0) break
+            total += n
+        }
+        return total
+    }
+
+    private fun entrySize(apk: String, entry: String): Long =
+        if (apk.isEmpty()) 0L
+        else runCatching { ZipFile(apk).use { it.getEntry(entry)?.size ?: 0L } }.getOrDefault(0L).coerceAtLeast(0L)
 
     private fun hasEntry(apk: String, entry: String): Boolean =
         runCatching { ZipFile(apk).use { it.getEntry(entry) != null } }.getOrDefault(false)
