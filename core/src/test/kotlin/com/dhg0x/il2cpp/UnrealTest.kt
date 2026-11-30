@@ -15,6 +15,16 @@ import kotlin.test.assertTrue
 class UnrealTest {
 
     @Test
+    fun versionSupportNotes() {
+        assertEquals(null, UnrealReflection.support("4.22"))
+        assertTrue(UnrealReflection.support("4.19")!!.contains("antes do 4.22"))
+        assertTrue(UnrealReflection.support("4.26")!!.contains("4.22"))
+        assertTrue(UnrealReflection.support("5.3")!!.startsWith("UE5.3"))
+        val ue5 = com.dhg0x.il2cpp.io.ArrayByteSource("xx++UE5+Release-5.3\u0000".toByteArray())
+        assertEquals("5.3", UnrealReflection.engineVersion(ue5))
+    }
+
+    @Test
     fun readsReflectionTablesStatically() {
         val file = File(TestData.path("unreal/libUE4.so"))
         if (!file.isFile) throw java.io.FileNotFoundException(file.path)

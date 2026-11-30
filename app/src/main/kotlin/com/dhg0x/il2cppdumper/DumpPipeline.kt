@@ -364,18 +364,19 @@ object DumpPipeline {
         val image = UnrealImage(elf)
         val version = UnrealReflection.engineVersion(image, library)
         onLog("Unreal Engine ${version ?: "(versao nao achada)"}")
-        version?.substringAfter('.')?.toIntOrNull()?.let { minor ->
-            if (version.startsWith("4.") && minor < 22) {
-                onLog("  AVISO: antes do 4.22 a reflexao nao fica em tabelas estaticas; o SDK deve sair vazio ou incompleto")
-            }
-        }
+        UnrealReflection.support(version)?.let { onLog("  AVISO: $it") }
 
         stage("Lendo a reflexao")
         val reflection = UnrealReflection.read(image, check)
         reflection.notes.forEach { onLog("  $it") }
         if (reflection.types.isEmpty()) {
-            throw IllegalStateException("nenhuma tabela de reflexao achada (versao do Unreal nao suportada ou lib protegida)")
+            throw IllegalStateException(
+                "nenhuma tabela de reflexao achada no Unreal ${version ?: "?"} (layout diferente do 4.22 ou lib protegida). " +
+                    "Mande o ${target.libraryName} para adicionar esta versao."
+            )
         }
+        val classes = reflection.types.count { it.kind == UnrealReflection.Kind.CLASS }
+        if (classes < 50) onLog("  AVISO: so $classes classes; o layout desta versao provavelmente nao bate com o 4.22")
         val packages = reflection.types.groupBy { it.packageName }
         val game = packages.keys.filter { it.startsWith("/Script/") }
             .maxByOrNull { pkg -> packages.getValue(pkg).count { it.kind == UnrealReflection.Kind.CLASS && it.superName in GAME_BASES } }

@@ -365,9 +365,26 @@ class UnrealReflection private constructor(val image: UnrealImage) {
         fun engineVersion(image: UnrealImage, source: com.dhg0x.il2cpp.io.ByteSource): String? = engineVersion(source)
 
         /** "4.22" a partir de "++UE4+Release-4.22" (ASCII ou UTF-16), ou null se nao e Unreal. */
-        fun engineVersion(source: com.dhg0x.il2cpp.io.ByteSource): String? =
-            engineVersion(source, "++UE4+Release-".toByteArray(Charsets.US_ASCII), 1)
-                ?: engineVersion(source, "++UE4+Release-".toByteArray(Charsets.UTF_16LE), 2)
+        fun engineVersion(source: com.dhg0x.il2cpp.io.ByteSource): String? {
+            for (branch in listOf("++UE4+Release-", "++UE5+Release-")) {
+                engineVersion(source, branch.toByteArray(Charsets.US_ASCII), 1)?.let { return it }
+                engineVersion(source, branch.toByteArray(Charsets.UTF_16LE), 2)?.let { return it }
+            }
+            return null
+        }
+
+        /** O que esperar desta versao com os layouts do 4.22 (conferidos so no 4.22). */
+        fun support(version: String?): String? {
+            val parts = version?.split('.')?.mapNotNull { it.toIntOrNull() } ?: return "versao nao achada; tentando com os layouts do 4.22"
+            val major = parts.getOrNull(0) ?: return null
+            val minor = parts.getOrNull(1) ?: 0
+            return when {
+                major == 4 && minor < 22 -> "antes do 4.22 a reflexao nao fica em tabelas estaticas; o SDK deve sair vazio"
+                major == 4 && minor == 22 -> null
+                major == 4 -> "4.$minor: so o 4.22 foi conferido; o 4.23+ mudou partes das tabelas e o resultado pode sair incompleto"
+                else -> "UE$major.$minor: ainda nao conferido (UE5 mudou varias tabelas); tentando mesmo assim"
+            }
+        }
 
         private fun engineVersion(source: com.dhg0x.il2cpp.io.ByteSource, needle: ByteArray, stride: Int): String? {
             val chunk = ByteArray(1 shl 20)
