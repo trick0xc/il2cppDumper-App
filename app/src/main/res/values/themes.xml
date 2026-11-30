@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Mesmo fundo do tema Compose, para a janela nao piscar em branco ao abrir. -->
-    <style name="Theme.Il2CppDumper" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FF061B09</item>
-        <item name="android:statusBarColor">#FF061B09</item>
-        <item name="android:navigationBarColor">#FF072419</item>
-        <item name="android:colorAccent">#FF03D47C</item>
+    <!-- Fundo do tema claro (estilo Ekspensify); o escuro fica em values-night. -->
+    <style name="Theme.Il2CppDumper" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFFFFFFF</item>
+        <item name="android:colorAccent">#FF7F3DFF</item>
     </style>
 </resources>

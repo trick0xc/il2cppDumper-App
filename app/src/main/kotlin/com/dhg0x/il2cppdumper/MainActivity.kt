@@ -7,7 +7,10 @@ import android.os.Bundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -87,10 +90,21 @@ class MainActivity : ComponentActivity() {
             registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
                 .launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        val appearance = AppearanceSettings(applicationContext)
         setContent {
-            DumperTheme {
+            val dark = isDarkTheme(appearance.mode)
+            // Barras do sistema transparentes, com icones claros ou escuros conforme o tema.
+            DisposableEffect(dark) {
+                val transparent = android.graphics.Color.TRANSPARENT
+                enableEdgeToEdge(
+                    statusBarStyle = if (dark) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, transparent),
+                    navigationBarStyle = if (dark) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, transparent)
+                )
+                onDispose { }
+            }
+            DumperTheme(appearance.accent, appearance.mode) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    DumperScreen()
+                    DumperScreen(appearance = appearance)
                 }
             }
         }
@@ -99,7 +113,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DumperScreen(model: DumperViewModel = viewModel()) {
+fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
     val analysis by model.analysis.collectAsStateWithLifecycle()
     val assets by model.assets.collectAsStateWithLifecycle()
@@ -129,7 +143,7 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
                     selected = tab == 1,
                     onClick = { tab = 1 },
                     icon = { Icon(Icons.Default.Info, contentDescription = null) },
-                    label = { Text("Creditos") }
+                    label = { Text("Info") }
                 )
             }
         }
@@ -141,7 +155,7 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
                 .padding(16.dp)
         ) {
             if (tab == 1) {
-                CreditsScreen()
+                CreditsScreen(appearance)
                 return@Column
             }
             when {
