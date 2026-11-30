@@ -104,7 +104,12 @@ object DumpPipeline {
             }
 
             stage("Lendo o ELF")
-            val elf = ElfImage.parse(library)
+            val elf = if (target.dumpBase != 0L) {
+                onLog("lib dumpada da memoria, base 0x${target.dumpBase.toString(16)} (sem aplicar relocacoes)")
+                ElfImage.parseDump(library, target.dumpBase)
+            } else {
+                ElfImage.parse(library)
+            }
             // Toda secao cujo CRC32 nao fechou continua cifrada. As janelas dela
             // ficam marcadas para que qualquer leitura de lá seja recusada em vez de
             // emitida como se fosse dado real.
@@ -170,9 +175,19 @@ object DumpPipeline {
             }
 
             stage("Localizando as registrations")
+            val manualRegistrations = target.codeRegistration != 0L && target.metadataRegistration != 0L
+            if (manualRegistrations) {
+                onLog("registrations informadas: code 0x${target.codeRegistration.toString(16)}, metadata 0x${target.metadataRegistration.toString(16)}")
+            }
             val binary = if (standoff) {
-                val (code, meta) = StandoffBinary.locateRegistrations(elf, metadata) { onLog("  $it") }
+                val (code, meta) = if (manualRegistrations) {
+                    target.codeRegistration to target.metadataRegistration
+                } else {
+                    StandoffBinary.locateRegistrations(elf, metadata) { onLog("  $it") }
+                }
                 Il2CppBinary.load(elf, metadata, code, meta, StandoffBinary)
+            } else if (manualRegistrations) {
+                Il2CppBinary.load(elf, metadata, target.codeRegistration, target.metadataRegistration)
             } else {
                 Il2CppBinary.load(elf, metadata)
             }

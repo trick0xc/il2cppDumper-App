@@ -1,6 +1,7 @@
 package com.dhg0x.il2cppdumper
 
 import android.app.Application
+import android.net.Uri
 import android.util.Log
 import com.dhg0x.il2cpp.arm64.AnalyzerOpenResult
 import com.dhg0x.il2cpp.arm64.CodeSite
@@ -72,6 +73,22 @@ data class AssetsState(
     val listed: Boolean = false
 )
 
+/** Tela de arquivos escolhidos a mao. */
+data class ManualState(
+    val open: Boolean = false,
+    /** Texto do que esta sendo copiado; vazio quando parado. */
+    val busy: String = "",
+    val library: PickedFile? = null,
+    val libraryAbi: String = "",
+    val metadata: PickedFile? = null,
+    val metadataVersion: Int = 0,
+    val dumped: Boolean = false,
+    val dumpBase: String = "",
+    val codeRegistration: String = "",
+    val metadataRegistration: String = "",
+    val error: String = ""
+)
+
 data class AnalysisState(
     val open: Boolean = false,
     val busy: Boolean = false,
@@ -114,6 +131,10 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
 
     private var scannedOnce = false
 
+    private val _manual = MutableStateFlow(ManualState())
+    val manual: StateFlow<ManualState> = _manual.asStateFlow()
+    private var manualJob: Job? = null
+
     /** Varre so na primeira vez: girar a tela nao deve reler todos os APKs. */
     fun scanIfNeeded() {
         if (!scannedOnce) scan()
@@ -136,6 +157,116 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun select(target: Il2CppTarget) = _state.update { it.copy(selected = target) }
+
+    // ---- Arquivos escolhidos a mao ----
+
+    /** Abre a tela; o que foi escolhido da ultima vez continua la. */
+    fun openManual() {
+        val app = getApplication<Application>()
+        val library = ManualFiles.current(app, ManualFiles.LIBRARY)
+        val metadata = ManualFiles.current(app, ManualFiles.METADATA)
+        _manual.update {
+            it.copy(
+                open = true,
+                error = "",
+                library = library,
+                libraryAbi = library?.let { file -> ManualFiles.elfAbi(file.path) }.orEmpty(),
+                metadata = metadata,
+                metadataVersion = metadata?.let { file -> ManualFiles.metadataVersion(file.path) } ?: 0
+            )
+        }
+    }
+
+    fun closeManual() = _manual.update { it.copy(open = false) }
+
+    fun importLibrary(uri: Uri) = importManual(uri, ManualFiles.LIBRARY)
+
+    fun importMetadata(uri: Uri) = importManual(uri, ManualFiles.METADATA)
+
+    private fun importManual(uri: Uri, kind: String) {
+        if (manualJob?.isActive == true) return
+        _manual.update { it.copy(busy = "Copiando...", error = "") }
+        manualJob = viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            try {
+                val picked = ManualFiles.import(app, uri, kind) { percent ->
+                    _manual.update { it.copy(busy = if (percent >= 0) "Copiando $percent%" else "Copiando...") }
+                }
+                if (kind == ManualFiles.LIBRARY) {
+                    val abi = ManualFiles.elfAbi(picked.path)
+                    if (abi == null) {
+                        ManualFiles.clear(app, kind)
+                        _manual.update { it.copy(busy = "", library = null, error = "${picked.name} nao e um ELF (.so)") }
+                        return@launch
+                    }
+                    _manual.update { it.copy(busy = "", library = picked, libraryAbi = abi) }
+                } else {
+                    val version = ManualFiles.metadataVersion(picked.path)
+                    _manual.update {
+                        it.copy(
+                            busy = "", metadata = picked, metadataVersion = version,
+                            error = if (version == 0) "${picked.name}: cabecalho sem o magic do IL2CPP (cifrado?); da para tentar mesmo assim" else ""
+                        )
+                    }
+                }
+            } catch (error: Throwable) {
+                Log.e(TAG, "import falhou", error)
+                _manual.update { it.copy(busy = "", error = error.message ?: error.toString()) }
+            }
+        }
+    }
+
+    fun clearManualMetadata() {
+        ManualFiles.clear(getApplication(), ManualFiles.METADATA)
+        _manual.update { it.copy(metadata = null, metadataVersion = 0, error = "") }
+    }
+
+    fun setManualDumped(dumped: Boolean) = _manual.update { it.copy(dumped = dumped) }
+    fun setManualDumpBase(text: String) = _manual.update { it.copy(dumpBase = text) }
+    fun setManualCodeRegistration(text: String) = _manual.update { it.copy(codeRegistration = text) }
+    fun setManualMetadataRegistration(text: String) = _manual.update { it.copy(metadataRegistration = text) }
+
+    /** Monta o alvo com os arquivos escolhidos e vai para a tela de dump. */
+    fun confirmManual() {
+        val current = _manual.value
+        val library = current.library ?: return
+        try {
+            val base = if (current.dumped) ManualFiles.parseAddress(current.dumpBase, "Base") else 0L
+            if (current.dumped && base == 0L) throw IllegalArgumentException("informe o endereco base em que a lib estava carregada")
+            val code = ManualFiles.parseAddress(current.codeRegistration, "CodeRegistration")
+            val meta = ManualFiles.parseAddress(current.metadataRegistration, "MetadataRegistration")
+            if ((code == 0L) != (meta == 0L)) throw IllegalArgumentException("informe as duas registrations ou nenhuma")
+            val metadata = current.metadata
+            val id = library.name.substringBeforeLast('.').filter { it.isLetterOrDigit() || it in "._-" }.ifEmpty { "lib" }
+            val target = Il2CppTarget(
+                packageName = "manual.$id",
+                label = library.name,
+                versionName = "",
+                abi = current.libraryAbi,
+                libraryPath = library.path,
+                librarySource = "",
+                libraryName = library.name,
+                libraryReason = "escolhida a mao",
+                librarySize = library.size,
+                metadataSource = metadata?.path ?: library.path,
+                metadataEntry = "",
+                metadataEmbedded = metadata == null,
+                // Sem metadata escolhido, ele e procurado dentro da propria lib.
+                il2cppMerged = metadata == null,
+                metadataBytes = metadata?.size ?: 0L,
+                metadataVersion = current.metadataVersion,
+                manual = true,
+                dumpBase = base,
+                codeRegistration = code,
+                metadataRegistration = meta
+            )
+            releaseSession()
+            _manual.update { it.copy(open = false, error = "") }
+            _state.update { it.copy(selected = target, log = emptyList(), stage = "") }
+        } catch (error: IllegalArgumentException) {
+            _manual.update { it.copy(error = error.message.orEmpty()) }
+        }
+    }
 
     fun clearSelection() = _state.update { it.copy(selected = null) }
 
@@ -281,6 +412,8 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     /** Abre a tela e lista os arquivos Unity dos APKs do alvo selecionado. */
     fun openAssets() {
         val target = _state.value.selected ?: return
+        // Os assets saem dos APKs; com arquivos soltos nao ha de onde.
+        if (target.manual) return
         if (assetsJob?.isActive == true) return
         closeExtractor()
         _assets.value = AssetsState(open = true, busy = true, stage = "Listando os assets", exportable = UnityAssetExtractor.EXPORTABLE_CLASSES)

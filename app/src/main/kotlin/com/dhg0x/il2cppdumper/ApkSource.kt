@@ -35,6 +35,13 @@ data class Il2CppTarget(
      * libunity.so ([libraryPath]). O Standoff 2 faz isso, com o metadata embaralhado.
      */
     val il2cppMerged: Boolean = false,
+    /** Escolhido a mao pelo usuario (arquivos, nao um app instalado). */
+    val manual: Boolean = false,
+    /** Lib dumpada da memoria: o endereco base em que ela estava carregada; 0 = arquivo normal. */
+    val dumpBase: Long = 0L,
+    /** Enderecos das registrations informados pelo usuario; 0 = procurar. */
+    val codeRegistration: Long = 0L,
+    val metadataRegistration: Long = 0L,
     // So para mostrar na tela.
     val versionCode: Long = 0L,
     val targetSdk: Int = 0,
@@ -371,6 +378,8 @@ object ApkSource {
      * game update never reuses a stale copy.
      */
     fun openLibrary(target: Il2CppTarget, cacheDir: File, onLog: (String) -> Unit): ByteSource {
+        // Arquivo escolhido pelo usuario ja e nosso (filesDir): mapeia direto, sem copiar de novo.
+        if (target.manual) return mapPrivate(File(target.libraryPath), onLog)
         val family = "${target.packageName}-lib-"
         val staged = if (target.librarySource.isEmpty()) {
             val origin = File(target.libraryPath)
@@ -390,6 +399,7 @@ object ApkSource {
     /** Opens the metadata the same way; it always has to come out of the APK. */
     fun openMetadata(target: Il2CppTarget, cacheDir: File, onLog: (String) -> Unit): ByteSource {
         if (target.metadataEmbedded) return openEmbeddedMetadata(target, cacheDir, onLog)
+        if (target.manual) return mapPrivate(File(target.metadataSource), onLog)
         val family = "${target.packageName}-meta-"
         val name = family + stamp(File(target.metadataSource)) + "-" + METADATA_NAME
         val staged = stage(cacheDir, family, name, onLog) { destination ->

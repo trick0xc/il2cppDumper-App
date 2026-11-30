@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -58,6 +59,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -101,6 +103,13 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
     val analysis by model.analysis.collectAsStateWithLifecycle()
     val assets by model.assets.collectAsStateWithLifecycle()
+    val manual by model.manual.collectAsStateWithLifecycle()
+    val pickLibrary = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(model::importLibrary)
+    }
+    val pickMetadata = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(model::importMetadata)
+    }
 
     LaunchedEffect(Unit) { model.scanIfNeeded() }
 
@@ -137,6 +146,18 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
             }
             when {
                 state.scanning -> Centered { CircularProgressIndicator() }
+                manual.open -> ManualScreen(
+                    state = manual,
+                    onPickLibrary = { pickLibrary.launch(arrayOf("*/*")) },
+                    onPickMetadata = { pickMetadata.launch(arrayOf("*/*")) },
+                    onClearMetadata = model::clearManualMetadata,
+                    onDumped = model::setManualDumped,
+                    onDumpBase = model::setManualDumpBase,
+                    onCodeRegistration = model::setManualCodeRegistration,
+                    onMetadataRegistration = model::setManualMetadataRegistration,
+                    onContinue = model::confirmManual,
+                    onClose = model::closeManual
+                )
                 assets.open -> AssetsScreen(
                     state = assets,
                     onToggle = model::toggleAssetClass,
@@ -169,7 +190,7 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
                     onAnalyze = model::openAnalysis,
                     onAssets = model::openAssets
                 )
-                else -> TargetList(state, onPick = model::select, onRescan = model::scan)
+                else -> TargetList(state, onPick = model::select, onRescan = model::scan, onManual = model::openManual)
             }
         }
     }
@@ -186,7 +207,12 @@ private fun Centered(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun TargetList(state: DumperState, onPick: (Il2CppTarget) -> Unit, onRescan: () -> Unit) {
+private fun TargetList(
+    state: DumperState,
+    onPick: (Il2CppTarget) -> Unit,
+    onRescan: () -> Unit,
+    onManual: () -> Unit
+) {
     var query by rememberSaveable { mutableStateOf("") }
     val shown = remember(state.targets, query) {
         val q = query.trim().lowercase()
@@ -205,6 +231,10 @@ private fun TargetList(state: DumperState, onPick: (Il2CppTarget) -> Unit, onRes
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        FilledTonalIconButton(onClick = onManual) {
+            Icon(Icons.Default.FolderOpen, contentDescription = "Dumpar arquivos")
+        }
+        Spacer(Modifier.width(8.dp))
         FilledTonalIconButton(onClick = onRescan) {
             Icon(Icons.Default.Refresh, contentDescription = "Reescanear")
         }
@@ -238,6 +268,8 @@ private fun TargetList(state: DumperState, onPick: (Il2CppTarget) -> Unit, onRes
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = onManual) { Text("Dumpar arquivos") }
         }
         return
     }
@@ -320,7 +352,19 @@ private fun TargetPanel(
             }
         }
 
-        SectionCard("App") {
+        if (target.manual) {
+            SectionCard("Arquivos") {
+                InfoRow("Biblioteca", "${target.libraryName}  ${formatBytes(target.librarySize)}")
+                InfoRow("ABI", target.abi.ifEmpty { "?" })
+                InfoRow("Metadata", if (target.il2cppMerged) "procurado dentro da lib" else
+                    (if (target.metadataVersion > 0) "v${target.metadataVersion}  " else "") + formatBytes(target.metadataBytes))
+                if (target.dumpBase != 0L) InfoRow("Dump da memoria", "base 0x${target.dumpBase.toString(16)}")
+                if (target.codeRegistration != 0L) {
+                    InfoRow("CodeRegistration", "0x${target.codeRegistration.toString(16)}")
+                    InfoRow("MetadataRegistration", "0x${target.metadataRegistration.toString(16)}")
+                }
+            }
+        } else SectionCard("App") {
             InfoRow("Versao", target.versionName.ifEmpty { "?" } +
                 if (target.versionCode > 0) "  (${target.versionCode})" else "")
             if (target.targetSdk > 0) InfoRow("Target SDK", target.targetSdk.toString())
@@ -331,7 +375,7 @@ private fun TargetPanel(
             }
         }
 
-        SectionCard("IL2CPP") {
+        if (!target.manual) SectionCard("IL2CPP") {
             InfoRow("Biblioteca", "${target.libraryName}  ${formatBytes(target.librarySize)}")
             InfoRow("Por que", target.libraryReason)
             InfoRow("Origem", target.librarySource.ifEmpty { "extraida no aparelho" }, mono = target.librarySource.isNotEmpty())
@@ -368,24 +412,14 @@ private fun TargetPanel(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = onAnalyze, modifier = Modifier.weight(1f)) { Text("Analisar codigo") }
-            OutlinedButton(onClick = onAssets, modifier = Modifier.weight(1f)) { Text("Assets") }
+            if (!target.manual) OutlinedButton(onClick = onAssets, modifier = Modifier.weight(1f)) { Text("Assets") }
         }
         Spacer(Modifier.height(8.dp))
     }
 }
 
 @Composable
-private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = null)
-    }
-}
+private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) = ToggleRow(label, checked, onChange)
 
 @Composable
 private fun RunPanel(
@@ -429,7 +463,7 @@ private fun RunPanel(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = onBack) { Text("Voltar") }
                 if (state.succeeded) Button(onClick = onAnalyze) { Text("Analisar codigo") }
-                if (state.succeeded) OutlinedButton(onClick = onAssets) { Text("Assets") }
+                if (state.succeeded && state.selected?.manual != true) OutlinedButton(onClick = onAssets) { Text("Assets") }
             }
         }
     }
