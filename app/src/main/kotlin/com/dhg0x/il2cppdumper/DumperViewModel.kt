@@ -48,7 +48,11 @@ data class DumperState(
     /** Ha uma sessao carregada pronta para analisar. */
     val sessionReady: Boolean = false,
     /** O ultimo dump terminou sem erro. */
-    val succeeded: Boolean = false
+    val succeeded: Boolean = false,
+    /** Progresso de compartilhar/salvar o resultado; vazio quando parado. */
+    val exporting: String = "",
+    /** Zip pronto para a tela abrir o compartilhamento; consumido com [DumperViewModel.shareHandled]. */
+    val shareReady: String = ""
 )
 
 /** Uma listagem aberta na tela de analise. */
@@ -159,6 +163,59 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun select(target: Il2CppTarget) = _state.update { it.copy(selected = target) }
+
+    // ---- Compartilhar / salvar o resultado ----
+
+    private var exportJob: Job? = null
+
+    /** Compacta a pasta de saida no cache e avisa a tela para abrir o compartilhamento. */
+    fun shareOutput() {
+        val target = _state.value.selected ?: return
+        if (exportJob?.isActive == true) return
+        exportJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val dir = outputDirFor(target)
+                val shareDir = File(getApplication<Application>().cacheDir, "share").apply {
+                    listFiles()?.forEach { it.delete() }
+                    mkdirs()
+                }
+                val zip = File(shareDir, OutputExport.suggestedName(target))
+                zip.outputStream().use { out ->
+                    OutputExport.zip(dir, out) { p -> _state.update { it.copy(exporting = "Compactando $p%") } }
+                }
+                _state.update { it.copy(exporting = "", shareReady = zip.absolutePath) }
+            } catch (error: Throwable) {
+                Log.e(TAG, "compartilhar falhou", error)
+                _state.update { it.copy(exporting = "") }
+                appendLog("nao deu para compactar: ${error.message ?: error}")
+            }
+        }
+    }
+
+    fun shareHandled() = _state.update { it.copy(shareReady = "") }
+
+    /** Grava o zip direto no arquivo que o usuario escolheu (Downloads, Drive...). */
+    fun saveOutputTo(uri: Uri) {
+        val target = _state.value.selected ?: return
+        if (exportJob?.isActive == true) return
+        exportJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val app = getApplication<Application>()
+                val out = app.contentResolver.openOutputStream(uri) ?: throw IllegalStateException("destino nao abriu")
+                out.use { stream ->
+                    OutputExport.zip(outputDirFor(target), stream) { p -> _state.update { it.copy(exporting = "Salvando $p%") } }
+                }
+                _state.update { it.copy(exporting = "") }
+                appendLog("zip salvo")
+            } catch (error: Throwable) {
+                Log.e(TAG, "salvar falhou", error)
+                _state.update { it.copy(exporting = "") }
+                appendLog("nao deu para salvar: ${error.message ?: error}")
+            }
+        }
+    }
+
+    fun suggestedZipName(): String = _state.value.selected?.let(OutputExport::suggestedName) ?: "dump.zip"
 
     // ---- Arquivos escolhidos a mao ----
 

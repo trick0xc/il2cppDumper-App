@@ -3,7 +3,12 @@ package com.dhg0x.il2cppdumper
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.content.Intent
 import android.os.Bundle
+import androidx.core.content.FileProvider
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
@@ -127,6 +132,26 @@ fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewMo
 
     LaunchedEffect(Unit) { model.scanIfNeeded() }
 
+    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        uri?.let(model::saveOutputTo)
+    }
+    // Zip pronto: abre o compartilhamento do Android.
+    val context = LocalContext.current
+    LaunchedEffect(state.shareReady) {
+        val path = state.shareReady
+        if (path.isEmpty()) return@LaunchedEffect
+        model.shareHandled()
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".files", java.io.File(path))
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/zip"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(send, "Compartilhar dump"))
+        }
+    }
+
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     Scaffold(
@@ -193,7 +218,9 @@ fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewMo
                 state.running || state.log.isNotEmpty() ->
                     RunPanel(
                         state, onCancel = model::cancel, onBack = model::reset,
-                        onAnalyze = model::openAnalysis, onAssets = model::openAssets
+                        onAnalyze = model::openAnalysis, onAssets = model::openAssets,
+                        onShare = model::shareOutput,
+                        onSave = { saveZip.launch(model.suggestedZipName()) }
                     )
                 state.selected != null -> TargetPanel(
                     state = state,
@@ -454,7 +481,9 @@ private fun RunPanel(
     onCancel: () -> Unit,
     onBack: () -> Unit,
     onAnalyze: () -> Unit,
-    onAssets: () -> Unit
+    onAssets: () -> Unit,
+    onShare: () -> Unit,
+    onSave: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Text(state.stage, style = MaterialTheme.typography.titleMedium)
@@ -487,6 +516,26 @@ private fun RunPanel(
                 Text(if (state.cancelling) "Cancelando..." else "Cancelar")
             }
         } else {
+            if (state.exporting.isNotEmpty()) {
+                Text(state.exporting, style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+            }
+            if (state.succeeded) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = onShare, enabled = state.exporting.isEmpty(), modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Share, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Compartilhar")
+                    }
+                    OutlinedButton(onClick = onSave, enabled = state.exporting.isEmpty(), modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.SaveAlt, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Salvar .zip")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = onBack) { Text("Voltar") }
                 if (state.succeeded && state.selected?.isUnreal != true) Button(onClick = onAnalyze) { Text("Analisar codigo") }
