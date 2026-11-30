@@ -39,6 +39,8 @@ class MethodBodyWriter {
 
     fun toByteArray(): ByteArray = buffer.toByteArray()
 
+    internal fun backing(): ByteArray = buffer.backing()
+
     /** `ret` puro, para metodos que devolvem void. */
     fun returnVoid(): Int = emit(byteArrayOf(OP_RET.toByte()), maxStack = 0, localsToken = 0)
 

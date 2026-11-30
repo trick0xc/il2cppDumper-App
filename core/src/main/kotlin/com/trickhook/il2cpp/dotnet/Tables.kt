@@ -176,39 +176,89 @@ object Schema {
  */
 private const val SORTED_MASK = 0x00C416003301FA00L
 
-/** Coleciona as linhas e depois grava a stream #~ inteira. */
+/**
+ * Coleciona as linhas e depois grava a stream #~ inteira.
+ *
+ * Cada tabela e um IntArray corrido (linha apos linha) em vez de uma lista de
+ * IntArray: o Assembly-CSharp de um jogo grande tem mais de um milhao de linhas
+ * so de CustomAttribute, e o cabecalho de objeto de cada linha custava mais do que
+ * os dados dela.
+ */
 class TableSet {
 
-    private val rows = Array(Tbl.COUNT) { mutableListOf<IntArray>() }
+    // Tabelas sem esquema (nao usadas) ficam com 0 colunas; add() nelas falha no Schema.
+    private val columns = IntArray(Tbl.COUNT) { t -> runCatching { Schema[t].size }.getOrDefault(0) }
+    private val data = Array(Tbl.COUNT) { IntArray(0) }
+    private val counts = IntArray(Tbl.COUNT)
 
-    fun count(table: Int): Int = rows[table].size
+    fun count(table: Int): Int = counts[table]
 
     /** Acrescenta uma linha e devolve o RID dela, que e 1-based. */
     fun add(table: Int, vararg values: Int): Int {
-        val expected = Schema[table].size
-        require(values.size == expected) {
-            "tabela 0x${table.toString(16)} espera $expected colunas, veio ${values.size}"
+        val width = if (columns[table] == 0) Schema[table].size else columns[table]
+        require(values.size == width) {
+            "tabela 0x${table.toString(16)} espera $width colunas, veio ${values.size}"
         }
-        rows[table] += values
-        return rows[table].size
+        val at = counts[table] * width
+        var store = data[table]
+        if (at + width > store.size) {
+            val grown = maxOf(store.size.toLong() * 2, (at + width).toLong(), 16L * width)
+            check(grown <= Int.MAX_VALUE) { "tabela 0x${table.toString(16)} grande demais" }
+            store = store.copyOf(grown.toInt())
+            data[table] = store
+        }
+        System.arraycopy(values, 0, store, at, width)
+        return ++counts[table]
     }
 
-    fun row(table: Int, rid: Int): IntArray = rows[table][rid - 1]
+    fun row(table: Int, rid: Int): IntArray {
+        val width = columns[table]
+        val from = (rid - 1) * width
+        return data[table].copyOfRange(from, from + width)
+    }
 
     /**
-     * Reordena uma tabela pelas chaves indicadas e devolve o mapa
-     * "rid antigo -> rid novo". Usado nas tabelas que tem que sair ordenadas.
+     * Reordena uma tabela pelas colunas indicadas, de forma estavel (linhas com a
+     * mesma chave mantem a ordem de insercao, como o sortWith de antes).
      */
-    fun sortBy(table: Int, vararg columns: Int) {
-        val list = rows[table]
-        if (list.size < 2) return
-        list.sortWith(Comparator { a, b ->
-            for (c in columns) {
-                val diff = a[c].compareTo(b[c])
-                if (diff != 0) return@Comparator diff
+    fun sortBy(table: Int, vararg keys: Int) {
+        val n = counts[table]
+        if (n < 2) return
+        val width = columns[table]
+        val store = data[table]
+        val order = IntArray(n) { it }
+        val scratch = IntArray(n)
+        fun less(a: Int, b: Int): Boolean {
+            for (c in keys) {
+                val x = store[a * width + c]
+                val y = store[b * width + c]
+                if (x != y) return x < y
             }
-            0
-        })
+            return false
+        }
+        // Merge sort de baixo para cima sobre indices primitivos: nada de boxing.
+        var src = order
+        var dst = scratch
+        var run = 1
+        while (run < n) {
+            var lo = 0
+            while (lo < n) {
+                val mid = minOf(lo + run, n)
+                val hi = minOf(lo + 2 * run, n)
+                var i = lo
+                var j = mid
+                var k = lo
+                while (i < mid && j < hi) dst[k++] = if (less(src[j], src[i])) src[j++] else src[i++]
+                while (i < mid) dst[k++] = src[i++]
+                while (j < hi) dst[k++] = src[j++]
+                lo = hi
+            }
+            val t = src; src = dst; dst = t
+            run *= 2
+        }
+        val sorted = IntArray(n * width)
+        for (r in 0 until n) System.arraycopy(store, src[r] * width, sorted, r * width, width)
+        data[table] = sorted
     }
 
     private fun indexWidth(table: Int): Int = if (count(table) >= 0x10000) 4 else 2
@@ -241,7 +291,7 @@ class TableSet {
 
         var valid = 0L
         for (t in 0 until Tbl.COUNT) {
-            if (rows[t].isNotEmpty()) valid = valid or (1L shl t)
+            if (counts[t] > 0) valid = valid or (1L shl t)
         }
 
         out.u32(0)
@@ -252,20 +302,23 @@ class TableSet {
         out.u64(valid)
         out.u64(SORTED_MASK)
         for (t in 0 until Tbl.COUNT) {
-            if (rows[t].isNotEmpty()) out.u32(rows[t].size)
+            if (counts[t] > 0) out.u32(counts[t])
         }
 
         for (t in 0 until Tbl.COUNT) {
-            val list = rows[t]
-            if (list.isEmpty()) continue
+            val n = counts[t]
+            if (n == 0) continue
             val cols = Schema[t]
+            val store = data[t]
             val widths = IntArray(cols.size) { width(cols[it], heapSizes) }
-            for (r in list) {
+            var at = 0
+            for (r in 0 until n) {
                 for (c in cols.indices) {
+                    val v = store[at++]
                     when (widths[c]) {
-                        1 -> out.u8(r[c])
-                        2 -> out.u16(r[c])
-                        else -> out.u32(r[c])
+                        1 -> out.u8(v)
+                        2 -> out.u16(v)
+                        else -> out.u32(v)
                     }
                 }
             }

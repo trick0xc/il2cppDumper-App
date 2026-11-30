@@ -1,0 +1,54 @@
+5.6.7f1_28_inline.bin	5.6.7f1	28	m_Name=tex_inline;m_Width=4;m_Height=2;m_TextureFormat=4;image=32
+5.6.7f1_28_stream.bin	5.6.7f1	28	m_Name=tex_stream;m_Width=4;m_Height=2;m_TextureFormat=4;stream=archive:/CAB-1/CAB-1.resS,4096,32
+5.6.7f1_49_text.bin	5.6.7f1	49	m_Name=text;script=hello world
+5.6.7f1_83_audio.bin	5.6.7f1	83	m_Name=clip;m_Channels=2;m_Frequency=44100;resource=archive:/CAB-2/CAB-2.resource,128,999
+5.6.7f1_115_script.bin	5.6.7f1	115	m_ClassName=Player;m_Namespace=Game;m_AssemblyName=Assembly-CSharp.dll
+5.6.7f1_114_behaviour.bin	5.6.7f1	114	m_Name=behaviour;script=3,123456789
+2017.4.40f1_28_inline.bin	2017.4.40f1	28	m_Name=tex_inline;m_Width=4;m_Height=2;m_TextureFormat=4;image=32
+2017.4.40f1_28_stream.bin	2017.4.40f1	28	m_Name=tex_stream;m_Width=4;m_Height=2;m_TextureFormat=4;stream=archive:/CAB-1/CAB-1.resS,4096,32
+2017.4.40f1_49_text.bin	2017.4.40f1	49	m_Name=text;script=hello world
+2017.4.40f1_83_audio.bin	2017.4.40f1	83	m_Name=clip;m_Channels=2;m_Frequency=44100;resource=archive:/CAB-2/CAB-2.resource,128,999
+2017.4.40f1_115_script.bin	2017.4.40f1	115	m_ClassName=Player;m_Namespace=Game;m_AssemblyName=Assembly-CSharp.dll
+2017.4.40f1_114_behaviour.bin	2017.4.40f1	114	m_Name=behaviour;script=3,123456789
+2018.4.36f1_28_inline.bin	2018.4.36f1	28	m_Name=tex_inline;m_Width=4;m_Height=2;m_TextureFormat=4;image=32
+2018.4.36f1_28_stream.bin	2018.4.36f1	28	m_Name=tex_stream;m_Width=4;m_Height=2;m_TextureFormat=4;stream=archive:/CAB-1/CAB-1.resS,4096,32
+2018.4.36f1_49_text.bin	2018.4.36f1	49	m_Name=text;script=hello world
+2018.4.36f1_83_audio.bin	2018.4.36f1	83	m_Name=clip;m_Channels=2;m_Frequency=44100;resource=archive:/CAB-2/CAB-2.resource,128,999
+2018.4.36f1_115_script.bin	2018.4.36f1	115	m_ClassName=Player;m_Namespace=Game;m_AssemblyName=Assembly-CSharp.dll
+2018.4.36f1_114_behaviour.bin	2018.4.36f1	114	m_Name=behaviour;script=3,123456789
+2019.4.40f1_28_inline.bin	2019.4.40f1	28	m_Name=tex_inline;m_Width=4;m_Height=2;m_TextureFormat=4;image=32
+2019.4.40f1_28_stream.bin	2019.4.40f1	28	m_Name=tex_stream;m_Width=4;m_Height=2;m_TextureFormat=4;stream=archive:/CAB-1/CAB-1.resS,4096,32
+2019.4.40f1_49_text.bin	2019.4.40f1	49	m_Name=text;script=hello world
+2019.4.40f1_83_audio.bin	2019.4.40f1	83	m_Name=clip;m_Channels=2;m_Frequency=44100;resource=archive:/CAB-2/CAB-2.resource,128,999
+2019.4.40f1_115_script.bin	2019.4.40f1	115	m_ClassName=Player;m_Namespace=Game;m_AssemblyName=Assembly-CSharp.dll
+2019.4.40f1_114_behaviour.bin	2019.4.40f1	114	m_Name=behaviour;script=3,123456789
+2020.3.48f1_28_inline.bin	2020.3.48f1	28	m_Name=tex_inline;m_Width=4;m_Height=2;m_TextureFormat=4;image=32
+2020.3.48f1_28_stream.bin	2020.3.48f1	28	m_Name=tex_stream;m_Width=4;m_Height=2;m_TextureFormat=4;stream=archive:/CAB-1/CAB-1.resS,4096,32
+2020.3.48f1_49_text.bin	2020.3.48f1	49	m_Name=text;script=hello world
+2020.3.48f1_83_audio.bin	2020.3.48f1	83	m_Name=clip;m_Channels=2;m_Frequency=44100;resource=archive:/CAB-2/CAB-2.resource,128,999
+2020.3.48f1_115_script.bin	2020.3.48f1	115	m_ClassName=Player;m_Namespace=Game;m_AssemblyName=Assembly-CSharp.dll
+2020.3.48f1_114_behaviour.bin	2020.3.48f1	114	m_Name=behaviour;script=3,123456789
+2021.3.33f1_28_inline.bin	2021.3.33f1	28	m_Name=tex_inline;m_Width=4;m_Height=2;m_TextureFormat=4;image=32
+2021.3.33f1_28_stream.bin	2021.3.33f1	28	m_Name=tex_stream;m_Width=4;m_Height=2;m_TextureFormat=4;stream=archive:/CAB-1/CAB-1.resS,4096,32
+2021.3.33f1_49_text.bin	2021.3.33f1	49	m_Name=text;script=hello world
+2021.3.33f1_83_audio.bin	2021.3.33f1	83	m_Name=clip;m_Channels=2;m_Frequency=44100;resource=archive:/CAB-2/CAB-2.resource,128,999
+2021.3.33f1_115_script.bin	2021.3.33f1	115	m_ClassName=Player;m_Namespace=Game;m_AssemblyName=Assembly-CSharp.dll
+2021.3.33f1_114_behaviour.bin	2021.3.33f1	114	m_Name=behaviour;script=3,123456789
+2022.3.10f1_28_inline.bin	2022.3.10f1	28	m_Name=tex_inline;m_Width=4;m_Height=2;m_TextureFormat=4;image=32
+2022.3.10f1_28_stream.bin	2022.3.10f1	28	m_Name=tex_stream;m_Width=4;m_Height=2;m_TextureFormat=4;stream=archive:/CAB-1/CAB-1.resS,4096,32
+2022.3.10f1_49_text.bin	2022.3.10f1	49	m_Name=text;script=hello world
+2022.3.10f1_83_audio.bin	2022.3.10f1	83	m_Name=clip;m_Channels=2;m_Frequency=44100;resource=archive:/CAB-2/CAB-2.resource,128,999
+2022.3.10f1_115_script.bin	2022.3.10f1	115	m_ClassName=Player;m_Namespace=Game;m_AssemblyName=Assembly-CSharp.dll
+2022.3.10f1_114_behaviour.bin	2022.3.10f1	114	m_Name=behaviour;script=3,123456789
+2023.2.20f1_28_inline.bin	2023.2.20f1	28	m_Name=tex_inline;m_Width=4;m_Height=2;m_TextureFormat=4;image=32
+2023.2.20f1_28_stream.bin	2023.2.20f1	28	m_Name=tex_stream;m_Width=4;m_Height=2;m_TextureFormat=4;stream=archive:/CAB-1/CAB-1.resS,4096,32
+2023.2.20f1_49_text.bin	2023.2.20f1	49	m_Name=text;script=hello world
+2023.2.20f1_83_audio.bin	2023.2.20f1	83	m_Name=clip;m_Channels=2;m_Frequency=44100;resource=archive:/CAB-2/CAB-2.resource,128,999
+2023.2.20f1_115_script.bin	2023.2.20f1	115	m_ClassName=Player;m_Namespace=Game;m_AssemblyName=Assembly-CSharp.dll
+2023.2.20f1_114_behaviour.bin	2023.2.20f1	114	m_Name=behaviour;script=3,123456789
+6000.0.23f1_28_inline.bin	6000.0.23f1	28	m_Name=tex_inline;m_Width=4;m_Height=2;m_TextureFormat=4;image=32
+6000.0.23f1_28_stream.bin	6000.0.23f1	28	m_Name=tex_stream;m_Width=4;m_Height=2;m_TextureFormat=4;stream=archive:/CAB-1/CAB-1.resS,4096,32
+6000.0.23f1_49_text.bin	6000.0.23f1	49	m_Name=text;script=hello world
+6000.0.23f1_83_audio.bin	6000.0.23f1	83	m_Name=clip;m_Channels=2;m_Frequency=44100;resource=archive:/CAB-2/CAB-2.resource,128,999
+6000.0.23f1_115_script.bin	6000.0.23f1	115	m_ClassName=Player;m_Namespace=Game;m_AssemblyName=Assembly-CSharp.dll
+6000.0.23f1_114_behaviour.bin	6000.0.23f1	114	m_Name=behaviour;script=3,123456789

@@ -94,10 +94,10 @@ class ScriptWriterTest {
 
     private companion object {
 
-        const val LIBRARY_PATH = "C:/Users/danie/Desktop/dump/arm64/libil2cpp.so"
-        const val METADATA_PATH = "C:/Users/danie/Desktop/dump/arm64/global-metadata.dat"
-        const val REFERENCE_SCRIPT = "C:/Users/danie/Desktop/dump/split/script.json"
-        const val REFERENCE_STRING_LITERALS = "C:/Users/danie/Desktop/dump/split/stringliteral.json"
+        val LIBRARY_PATH = TestData.path("arm64/libil2cpp.so")
+        val METADATA_PATH = TestData.path("arm64/global-metadata.dat")
+        val REFERENCE_SCRIPT = TestData.path("split/script.json")
+        val REFERENCE_STRING_LITERALS = TestData.path("split/stringliteral.json")
 
         val writer: ScriptWriter by lazy {
             val library = File(LIBRARY_PATH)

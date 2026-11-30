@@ -10,9 +10,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
-private const val ARM32_SO = "C:/Users/danie/Desktop/dump/libil2cpp.so"
-private const val ARM64_SO = "C:/Users/danie/Desktop/dump/arm64/libil2cpp.so"
-private const val METADATA = "C:/Users/danie/Desktop/dump/arm64/global-metadata.dat"
+private val ARM32_SO = TestData.path("libil2cpp.so")
+private val ARM64_SO = TestData.path("arm64/libil2cpp.so")
+private val METADATA = TestData.path("arm64/global-metadata.dat")
 
 private const val ARM32_CODE_REGISTRATION = 0xa1b9ff4L
 private const val ARM32_METADATA_REGISTRATION = 0xa28fc80L

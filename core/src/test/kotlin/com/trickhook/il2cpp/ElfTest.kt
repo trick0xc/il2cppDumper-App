@@ -18,10 +18,10 @@ private const val DT_STRTAB = 5L
 private const val DT_SYMTAB = 6L
 private const val DT_INIT_ARRAY = 25L
 
-private const val ARM32_PACKED = "C:/Users/danie/Desktop/dump/libil2cpp.so"
-private const val ARM32_DUMP = "C:/Users/danie/Desktop/dump/libil2cpp_memdump.so"
-private const val ARM64_PACKED = "C:/Users/danie/Desktop/dump/arm64/libil2cpp.so"
-private const val ARM64_DUMP = "C:/Users/danie/Desktop/dump/arm64/libil2cpp_memdump.so"
+private val ARM32_PACKED = TestData.path("libil2cpp.so")
+private val ARM32_DUMP = TestData.path("libil2cpp_memdump.so")
+private val ARM64_PACKED = TestData.path("arm64/libil2cpp.so")
+private val ARM64_DUMP = TestData.path("arm64/libil2cpp_memdump.so")
 
 private const val ARM32_PACKED_SIZE = 175655728L
 private const val ARM32_DUMP_SIZE = 176431104L

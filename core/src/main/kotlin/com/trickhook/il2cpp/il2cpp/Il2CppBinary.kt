@@ -135,7 +135,10 @@ class Il2CppBinary(
             val helper = SectionHelper.forImage(
                 elf,
                 running,
-                metadata.methodDefs.size,
+                // Il2CppCodeRegistration.methodPointersCount so conta metodos com corpo:
+                // abstratos, de interface e InternalCall tem methodIndex -1 e nao entram
+                // na tabela. E a mesma contagem que o Il2CppDumper de PC usa.
+                metadata.methodDefs.count { it.methodIndex >= 0 },
                 metadata.typeDefs.size,
                 metadata.metadataUsagesCount,
                 metadata.imageDefs.size
@@ -410,7 +413,9 @@ class Il2CppBinary(
             val slot = (methodDef.token and 0x00FFFFFF) - 1
             return if (slot in pointers.indices) pointers[slot] else 0L
         }
-        val slot = if (methodDef.methodIndex >= 0) methodDef.methodIndex else methodIndex
+        // methodIndex -1 marca metodo sem corpo. Cair para o indice da definicao
+        // devolveria o ponteiro de outro metodo.
+        val slot = methodDef.methodIndex
         return if (slot in methodPointers.indices) methodPointers[slot] else 0L
     }
 

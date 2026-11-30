@@ -14,7 +14,35 @@ import com.trickhook.il2cpp.output.ScriptWriter
 import com.trickhook.il2cpp.protector.SourceProtector
 import java.io.BufferedWriter
 import java.io.File
+import java.io.FilterOutputStream
+import java.io.OutputStream
 import java.io.OutputStreamWriter
+
+/** Quais arquivos gerar. */
+data class DumpOutputs(
+    val dumpCs: Boolean = true,
+    val script: Boolean = true,
+    val header: Boolean = true,
+    val dummyDll: Boolean = true
+)
+
+/**
+ * O que ficou carregado depois do dump, para as ferramentas de analise. Segura os
+ * dois mapeamentos e o grafo do metadata; feche quando a tela de analise sair.
+ */
+class DumpSession(
+    val target: Il2CppTarget,
+    val outputDir: File,
+    val elf: ElfImage,
+    val metadata: Metadata,
+    val binary: Il2CppBinary,
+    val executor: Il2CppExecutor,
+    private val sources: List<ByteSource?>
+) : java.io.Closeable {
+    override fun close() {
+        for (source in sources) runCatching { source?.close() }
+    }
+}
 
 object DumpPipeline {
 
@@ -26,19 +54,40 @@ object DumpPipeline {
         cacheDir: File,
         onStage: (String) -> Unit,
         onLog: (String) -> Unit,
-        dummyDllAttributes: ByteArray? = null
-    ) {
+        dummyDllAttributes: ByteArray? = null,
+        /** Lanca se o usuario cancelou; chamado entre etapas e a cada ~1 MB escrito. */
+        checkCancelled: () -> Unit = {},
+        outputs: DumpOutputs = DumpOutputs(),
+        /**
+         * true: devolve a sessao aberta (ELF, metadata, binario) para a analise de
+         * codigo usar sem carregar tudo de novo; quem recebe tem que fechar.
+         */
+        keepSession: Boolean = false
+    ): DumpSession? {
         outputDir.mkdirs()
+        val meter = MemoryMeter()
+        // Amostra o heap a cada checagem (entre etapas e a cada bloco escrito), para o
+        // pico da etapa sair certo no log.
+        val check: () -> Unit = { meter.sample(); checkCancelled() }
+        var current = ""
+        val stage: (String) -> Unit = { name ->
+            check()
+            if (current.isNotEmpty()) onLog("  [mem] $current: ${meter.report()}")
+            current = name
+            onStage(name)
+        }
+        onLog("[mem] inicio: ${meter.report()}")
         val started = System.currentTimeMillis()
         var library: ByteSource? = null
         var metadataSource: ByteSource? = null
+        var kept: DumpSession? = null
         try {
-            onStage("Preparando a biblioteca")
+            stage("Preparando a biblioteca")
             onLog("host IL2CPP: ${target.libraryName} - ${target.libraryReason}")
             library = ApkSource.openLibrary(target, cacheDir, onLog)
             onLog("${target.libraryName}  ${library.size} bytes  ${target.abi}")
 
-            onStage("Desempacotando")
+            stage("Desempacotando")
             val unpack = SourceProtector.unpack(library)
             if (unpack.detected) {
                 if (unpack.report.isNotEmpty()) onLog(unpack.report)
@@ -50,7 +99,7 @@ object DumpPipeline {
                 onLog("Nenhum protector detectado")
             }
 
-            onStage("Lendo o ELF")
+            stage("Lendo o ELF")
             val elf = ElfImage.parse(library)
             // Toda secao cujo CRC32 nao fechou continua cifrada. As janelas dela
             // ficam marcadas para que qualquer leitura de lá seja recusada em vez de
@@ -72,6 +121,7 @@ object DumpPipeline {
                 )
             }
             elf.applyRelocations()
+            elf.relocationErrors.forEach { onLog("  AVISO: $it") }
             onLog("ELF ${if (elf.is64) 64 else 32} bits, ${elf.segments.size} segmentos")
             if (elf.relocationFormat.isNotEmpty()) {
                 onLog(
@@ -84,7 +134,7 @@ object DumpPipeline {
                 )
             }
 
-            onStage("Lendo o metadata")
+            stage("Lendo o metadata")
             metadataSource = ApkSource.openMetadata(target, cacheDir, onLog)
             val metadata = runCatching { Metadata(metadataSource) }.getOrElse { error ->
                 val magic = if (metadataSource.size >= 4) metadataSource.uint32At(0L) else 0L
@@ -102,26 +152,47 @@ object DumpPipeline {
                 onLog("Il2CppMethodDefinition ${layout.stride} bytes, ${layout.padSize} extra em +0x${layout.padOffset.toString(16)}")
             }
 
-            onStage("Localizando as registrations")
+            stage("Localizando as registrations")
             val binary = Il2CppBinary.load(elf, metadata)
             onLog("CodeRegistration 0x${binary.codeRegistrationAddress.toString(16)}")
             onLog("MetadataRegistration 0x${binary.metadataRegistrationAddress.toString(16)}")
             binary.integrity.lines().forEach(onLog)
             val executor = Il2CppExecutor(metadata, binary)
 
-            write(outputDir, "dump.cs", onStage, onLog) { DumpWriter(executor, DumpOptions()).write(it) }
-            write(outputDir, "script.json", onStage, onLog) { ScriptWriter(executor).writeScript(it) }
-            write(outputDir, "stringliteral.json", onStage, onLog) { ScriptWriter(executor).writeStringLiterals(it) }
-            write(outputDir, "il2cpp.h", onStage, onLog) { HeaderWriter(executor).write(it) }
+            if (outputs.dumpCs) {
+                write(outputDir, "dump.cs", stage, onLog, check) { DumpWriter(executor, DumpOptions()).write(it) }
+            }
+            if (outputs.script) {
+                write(outputDir, "script.json", stage, onLog, check) { ScriptWriter(executor).writeScript(it) }
+                write(outputDir, "stringliteral.json", stage, onLog, check) {
+                    ScriptWriter(executor).writeStringLiterals(it)
+                }
+            }
+            if (outputs.header) {
+                write(outputDir, "il2cpp.h", stage, onLog, check) { HeaderWriter(executor).write(it) }
+            }
+            if (outputs.dummyDll) {
+                writeDummyDll(outputDir, executor, dummyDllAttributes, stage, onLog, check)
+            }
 
-            writeDummyDll(outputDir, executor, dummyDllAttributes, onStage, onLog)
-
-            onStage("Concluido")
             onLog("Total ${(System.currentTimeMillis() - started) / 1000}s")
             onLog(outputDir.absolutePath)
+            // Concluido antes de criar a sessao: o stage checa o cancelamento, e uma
+            // excecao depois de criada a sessao deixaria os mapeamentos abertos.
+            stage("Concluido")
+            if (keepSession) {
+                kept = DumpSession(target, outputDir, elf, metadata, binary, executor, listOf(library, metadataSource))
+            }
+            return kept
+        } catch (noMemory: OutOfMemoryError) {
+            // Os objetos da etapa que estourou ja ficaram sem referencia aqui, entao
+            // montar a mensagem cabe no heap.
+            throw DumpOutOfMemoryException("sem memoria em \"$current\" (${meter.brief()})")
         } finally {
-            runCatching { library?.close() }
-            runCatching { metadataSource?.close() }
+            if (kept == null) {
+                runCatching { library?.close() }
+                runCatching { metadataSource?.close() }
+            }
         }
     }
 
@@ -140,7 +211,8 @@ object DumpPipeline {
         executor: Il2CppExecutor,
         attributes: ByteArray?,
         onStage: (String) -> Unit,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        checkCancelled: () -> Unit
     ) {
         onStage("Gerando DummyDll")
         val started = System.currentTimeMillis()
@@ -152,11 +224,22 @@ object DumpPipeline {
         val writer = DummyDllWriter(executor)
         var total = 0L
         var count = 0
-        writer.forEachAssembly { name, bytes ->
-            File(dir, name).writeBytes(bytes)
-            total += bytes.size
-            count++
-        }
+        val used = HashSet<String>()
+        val files = HashMap<String, File>()
+        writer.writeAssemblies(
+            open = { name ->
+                checkCancelled()
+                val file = File(dir, safeFileName(name, used))
+                files[name] = file
+                count++
+                CancellableOutputStream(file.outputStream(), checkCancelled)
+            },
+            discard = { name ->
+                files[name]?.delete()
+                count--
+            }
+        )
+        total = files.values.sumOf { if (it.isFile) it.length() else 0L }
         val seconds = (System.currentTimeMillis() - started) / 1000.0
         onLog("DummyDll  $count assemblies  $total bytes  ${"%.1f".format(seconds)}s")
         if (writer.skippedAssemblies.isNotEmpty()) {
@@ -172,15 +255,49 @@ object DumpPipeline {
         name: String,
         onStage: (String) -> Unit,
         onLog: (String) -> Unit,
+        checkCancelled: () -> Unit,
         body: (BufferedWriter) -> Unit
     ) {
         onStage("Gerando $name")
         val started = System.currentTimeMillis()
         val target = File(outputDir, name)
-        target.outputStream().use { stream ->
+        target.outputStream().use { file ->
+            // O BufferedWriter descarrega de 1 MB em 1 MB, entao o cancelamento e
+            // checado no meio de um dump.cs de 80 MB e nao so no fim dele.
+            val stream = CancellableOutputStream(file, checkCancelled)
             BufferedWriter(OutputStreamWriter(stream, Charsets.UTF_8), BUFFER).use(body)
         }
         val seconds = (System.currentTimeMillis() - started) / 1000.0
         onLog("$name  ${target.length()} bytes  ${"%.1f".format(seconds)}s")
+    }
+
+    /**
+     * O nome do assembly vem do global-metadata.dat do jogo, que e entrada nao
+     * confiavel: so o nome base vale (nada de "../"), e nomes repetidos ganham sufixo
+     * em vez de sobrescrever um ao outro.
+     */
+    private fun safeFileName(name: String, used: MutableSet<String>): String {
+        var base = name.substringAfterLast('/').substringAfterLast('\\')
+            .filter { it >= ' ' && it !in "<>:\"|?*" }
+            .trim().trimStart('.')
+        if (base.isEmpty()) base = "assembly.dll"
+        var candidate = base
+        var n = 1
+        while (!used.add(candidate.lowercase())) {
+            candidate = base.substringBeforeLast('.') + "_" + n++ + "." + base.substringAfterLast('.', "dll")
+        }
+        return candidate
+    }
+}
+
+/** Chama [check] antes de cada bloco escrito; [check] lanca para cancelar. */
+private class CancellableOutputStream(out: OutputStream, private val check: () -> Unit) : FilterOutputStream(out) {
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        check()
+        out.write(b, off, len)
+    }
+
+    override fun write(b: Int) {
+        out.write(b)
     }
 }

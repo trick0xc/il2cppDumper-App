@@ -12,9 +12,9 @@ import kotlin.test.assertTrue
 
 class DummyDllTest {
 
-    private val library = File("C:/Users/danie/Desktop/dump/arm64/libil2cpp.so")
-    private val metadataFile = File("C:/Users/danie/Desktop/dump/arm64/global-metadata.dat")
-    private val outDir = File("C:/Users/danie/Desktop/dump/arm64/DummyDll")
+    private val library = File(TestData.path("arm64/libil2cpp.so"))
+    private val metadataFile = File(TestData.path("arm64/global-metadata.dat"))
+    private val outDir = File(TestData.path("arm64/DummyDll"))
 
     @Test
     fun `generates the dummy assemblies for a real game`() {

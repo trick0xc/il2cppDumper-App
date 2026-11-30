@@ -21,7 +21,9 @@ data class Il2CppTarget(
     val libraryReason: String,
     val librarySize: Long,
     val metadataSource: String,
-    val metadataEntry: String
+    val metadataEntry: String,
+    /** O APK base e os splits; os assets Unity ficam espalhados por eles. */
+    val apks: List<String> = emptyList()
 )
 
 object ApkSource {
@@ -49,7 +51,9 @@ object ApkSource {
     fun scan(context: Context): List<Il2CppTarget> {
         val pm = context.packageManager
         val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-        return installed.mapNotNull { inspect(pm, it) }.sortedBy { it.label.lowercase() }
+        // Um APK estranho nao pode derrubar a varredura inteira.
+        return installed.mapNotNull { runCatching { inspect(pm, it) }.getOrNull() }
+            .sortedBy { it.label.lowercase() }
     }
 
     fun inspect(pm: PackageManager, info: ApplicationInfo): Il2CppTarget? {
@@ -77,7 +81,8 @@ object ApkSource {
             libraryReason = library.reason,
             librarySize = library.size,
             metadataSource = metadata.first,
-            metadataEntry = metadata.second
+            metadataEntry = metadata.second,
+            apks = apks
         )
     }
 
@@ -207,18 +212,21 @@ object ApkSource {
      * cost at zero, which is the whole point: a 247 MB library does not fit in a
      * 512 MB Dalvik heap alongside a 61 MB metadata and the object graph.
      *
-     * The staged name carries the size and timestamp of the original, so a rerun
-     * reuses it instead of copying again.
+     * The staged name carries the size and timestamp of the original (or of the
+     * APK it comes out of), so a rerun reuses it instead of copying again, and a
+     * game update never reuses a stale copy.
      */
     fun openLibrary(target: Il2CppTarget, cacheDir: File, onLog: (String) -> Unit): ByteSource {
+        val family = "${target.packageName}-lib-"
         val staged = if (target.librarySource.isEmpty()) {
             val origin = File(target.libraryPath)
-            stage(cacheDir, stageName(target.packageName, origin), onLog) { destination ->
+            stage(cacheDir, family, family + stamp(origin) + "-" + origin.name, onLog) { destination ->
                 copyFile(origin, destination)
             }
         } else {
-            val key = "${target.packageName}-${File(target.libraryPath).name}"
-            stage(cacheDir, "$key.so", onLog) { destination ->
+            val apk = File(target.librarySource)
+            val name = family + stamp(apk) + "-" + File(target.libraryPath).name
+            stage(cacheDir, family, name, onLog) { destination ->
                 extractEntry(target.librarySource, target.libraryPath, destination)
             }
         }
@@ -227,11 +235,17 @@ object ApkSource {
 
     /** Opens the metadata the same way; it always has to come out of the APK. */
     fun openMetadata(target: Il2CppTarget, cacheDir: File, onLog: (String) -> Unit): ByteSource {
-        val staged = stage(cacheDir, "${target.packageName}-$METADATA_NAME", onLog) { destination ->
+        val family = "${target.packageName}-meta-"
+        val name = family + stamp(File(target.metadataSource)) + "-" + METADATA_NAME
+        val staged = stage(cacheDir, family, name, onLog) { destination ->
             extractEntry(target.metadataSource, target.metadataEntry, destination)
         }
         return mapPrivate(staged, onLog)
     }
+
+    /** Bytes currently held by staged copies, for the UI. */
+    fun stagedBytes(cacheDir: File): Long =
+        stageDir(cacheDir).listFiles()?.sumOf { it.length() } ?: 0L
 
     fun clearStage(cacheDir: File) {
         stageDir(cacheDir).listFiles()?.forEach { it.delete() }
@@ -239,17 +253,28 @@ object ApkSource {
 
     private fun stageDir(cacheDir: File): File = File(cacheDir, "stage").apply { mkdirs() }
 
-    private fun stageName(packageName: String, origin: File): String =
-        "$packageName-${origin.name}-${origin.length()}-${origin.lastModified()}"
+    private fun stamp(origin: File): String = "${origin.length()}-${origin.lastModified()}"
 
-    private fun stage(cacheDir: File, name: String, onLog: (String) -> Unit, write: (File) -> Unit): File {
+    /**
+     * Copies into the stage dir under [name], reusing an existing copy. Only older
+     * copies of the same [family] (same package, same kind) are deleted: deleting
+     * everything else made staging the metadata throw away the staged library and
+     * vice versa, so the cache never hit.
+     */
+    private fun stage(
+        cacheDir: File,
+        family: String,
+        name: String,
+        onLog: (String) -> Unit,
+        write: (File) -> Unit
+    ): File {
         val dir = stageDir(cacheDir)
         val target = File(dir, name)
         if (target.isFile && target.length() > 0L) {
             onLog("  reaproveitando ${target.name} (${target.length()} bytes) do cache")
             return target
         }
-        dir.listFiles()?.forEach { if (it.name != name) it.delete() }
+        dir.listFiles()?.forEach { if (it.name.startsWith(family) && it.name != name) it.delete() }
         val partial = File(dir, "$name.part")
         partial.delete()
         val started = System.currentTimeMillis()
@@ -272,12 +297,15 @@ object ApkSource {
             to.outputStream().use { output ->
                 val src = input.channel
                 val dst = output.channel
+                val total = src.size()
                 var moved = 0L
-                while (moved < src.size()) {
-                    val step = dst.transferFrom(src, moved, src.size() - moved)
+                while (moved < total) {
+                    val step = dst.transferFrom(src, moved, total - moved)
                     if (step <= 0L) break
                     moved += step
                 }
+                // Uma copia curta viraria um mapeamento truncado lido como se fosse inteiro.
+                check(moved == total) { "copia de ${from.name} parou em $moved de $total bytes" }
             }
         }
     }

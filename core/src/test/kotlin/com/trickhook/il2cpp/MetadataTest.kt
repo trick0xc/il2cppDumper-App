@@ -218,7 +218,7 @@ class MetadataTest {
     }
 
     private companion object {
-        const val METADATA_PATH = "C:/Users/danie/Desktop/dump/arm64/global-metadata.dat"
+        val METADATA_PATH = TestData.path("arm64/global-metadata.dat")
 
         val metadata: Metadata by lazy {
             val file = File(METADATA_PATH)

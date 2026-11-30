@@ -134,6 +134,34 @@ class DummyDllWriter(private val executor: Il2CppExecutor) {
      * cada entrega o contexto e descartado, entao o pico e o do maior
      * assembly, nao a soma dos 56.
      */
+    /**
+     * Como [forEachAssembly], mas grava cada assembly direto no stream que [open]
+     * devolve, sem montar o arquivo no heap: o Assembly-CSharp de um jogo grande
+     * passa de 80 MB e o arquivo montado mais as copias era o que estourava o
+     * heap. Se faltar memoria no meio, [discard] recebe o nome para apagar o
+     * arquivo parcial.
+     */
+    fun writeAssemblies(open: (name: String) -> java.io.OutputStream, discard: (name: String) -> Unit) {
+        for (imageIndex in metadata.imageDefs.indices) {
+            val name = metadata.getString(metadata.imageDefs[imageIndex].nameIndex)
+            try {
+                val ctx = Context(imageIndex)
+                val types = typeRange(ctx)
+                declarePass(ctx, types)
+                typeDefPass(ctx, types)
+                fieldPass(ctx, types)
+                methodPass(ctx, types)
+                paramPass(ctx, types)
+                detailPass(ctx, types)
+                open(name).use { ctx.builder.writeTo(it) }
+            } catch (noMemory: OutOfMemoryError) {
+                skipped += name
+                runCatching { discard(name) }
+                System.gc()
+            }
+        }
+    }
+
     fun forEachAssembly(consumer: (name: String, bytes: ByteArray) -> Unit) {
         for (imageIndex in metadata.imageDefs.indices) {
             val name = metadata.getString(metadata.imageDefs[imageIndex].nameIndex)
@@ -270,6 +298,9 @@ class DummyDllWriter(private val executor: Il2CppExecutor) {
                 val isAbstract = methodDef.flags and METHOD_ABSTRACT != 0
                 val body = when {
                     isAbstract || methodDef.flags and METHOD_PINVOKE != 0 -> AssemblyBuilder.BodyKind.None
+                    // Delegates (Runtime) e InternalCall nao tem corpo IL: ECMA II.22.26 exige RVA 0.
+                    methodDef.iflags and METHOD_IMPL_CODE_TYPE_MASK == METHOD_IMPL_RUNTIME ||
+                        methodDef.iflags and METHOD_IMPL_INTERNAL_CALL != 0 -> AssemblyBuilder.BodyKind.None
                     returnType.type == Il2CppTypeEnum.IL2CPP_TYPE_VOID -> AssemblyBuilder.BodyKind.Void
                     isValueTypeReturn(returnType) -> AssemblyBuilder.BodyKind.DefaultValueType
                     else -> AssemblyBuilder.BodyKind.Null
@@ -453,8 +484,11 @@ class DummyDllWriter(private val executor: Il2CppExecutor) {
 
     private fun typeIndexOf(binaryTypeIndex: Int): Int {
         val type = binary.types.getOrNull(binaryTypeIndex) ?: return -1
+        // klassIndex e o indice do TypeDefinition; indexOf comparava o data class
+        // campo a campo contra a lista inteira, quadratico em numero de tipos.
         return runCatching {
-            metadata.typeDefs.indexOf(executor.getTypeDefinitionFromIl2CppType(type))
+            executor.getTypeDefinitionFromIl2CppType(type)
+            type.klassIndex.takeIf { it in metadata.typeDefs.indices } ?: -1
         }.getOrDefault(-1)
     }
 
@@ -579,19 +613,41 @@ class DummyDllWriter(private val executor: Il2CppExecutor) {
         val blob = runCatching { executor.readConstantValueFromBlob(typeEnum, reader) }.getOrNull()
             ?: return null
         val out = ByteBuffer(8)
-        val code = when (val value = blob.value) {
-            is Boolean -> { out.u8(if (value) 1 else 0); Elem.BOOLEAN }
-            is Byte -> { out.u8(value.toInt()); Elem.I1 }
-            is Short -> { out.u16(value.toInt()); Elem.I2 }
-            is Char -> { out.u16(value.code); Elem.CHAR }
-            is Int -> { out.u32(value); Elem.I4 }
-            is Long -> { out.u64(value); Elem.I8 }
-            is Float -> { out.u32(java.lang.Float.floatToRawIntBits(value)); Elem.R4 }
-            is Double -> { out.u64(java.lang.Double.doubleToRawLongBits(value)); Elem.R8 }
-            is String -> { out.bytes(value.toByteArray(Charsets.UTF_16LE)); Elem.STRING }
-            null -> { out.u32(0); Elem.CLASS }
-            else -> return null
+        val value = blob.value
+        // O tipo da Constant sai do tipo do campo, nao da classe Kotlin do valor:
+        // readUByte/readUInt16 devolvem Int e readUInt32 devolve Long, e decidir
+        // pela classe transformava todo enum : byte/ushort/uint em I4/I8.
+        fun number(): Long = when (value) {
+            is Number -> value.toLong()
+            is ULong -> value.toLong()
+            is Char -> value.code.toLong()
+            is Boolean -> if (value) 1L else 0L
+            else -> throw IllegalArgumentException()
         }
+        val code = runCatching {
+            when (blob.typeEnum) {
+                Il2CppTypeEnum.IL2CPP_TYPE_BOOLEAN -> { out.u8(number().toInt()); Elem.BOOLEAN }
+                Il2CppTypeEnum.IL2CPP_TYPE_I1 -> { out.u8(number().toInt()); Elem.I1 }
+                Il2CppTypeEnum.IL2CPP_TYPE_U1 -> { out.u8(number().toInt()); Elem.U1 }
+                Il2CppTypeEnum.IL2CPP_TYPE_I2 -> { out.u16(number().toInt()); Elem.I2 }
+                Il2CppTypeEnum.IL2CPP_TYPE_U2 -> { out.u16(number().toInt()); Elem.U2 }
+                Il2CppTypeEnum.IL2CPP_TYPE_CHAR -> { out.u16(number().toInt()); Elem.CHAR }
+                Il2CppTypeEnum.IL2CPP_TYPE_I4 -> { out.u32(number().toInt()); Elem.I4 }
+                Il2CppTypeEnum.IL2CPP_TYPE_U4 -> { out.u32(number().toInt()); Elem.U4 }
+                Il2CppTypeEnum.IL2CPP_TYPE_I8 -> { out.u64(number()); Elem.I8 }
+                Il2CppTypeEnum.IL2CPP_TYPE_U8 -> { out.u64(number()); Elem.U8 }
+                Il2CppTypeEnum.IL2CPP_TYPE_R4 ->
+                    { out.u32(java.lang.Float.floatToRawIntBits(value as Float)); Elem.R4 }
+                Il2CppTypeEnum.IL2CPP_TYPE_R8 ->
+                    { out.u64(java.lang.Double.doubleToRawLongBits(value as Double)); Elem.R8 }
+                Il2CppTypeEnum.IL2CPP_TYPE_STRING -> when (value) {
+                    is String -> { out.bytes(value.toByteArray(Charsets.UTF_16LE)); Elem.STRING }
+                    null -> { out.u32(0); Elem.CLASS }
+                    else -> null
+                }
+                else -> if (value == null) { out.u32(0); Elem.CLASS } else null
+            }
+        }.getOrNull() ?: return null
         return code to out.toByteArray()
     }
 
@@ -601,6 +657,9 @@ class DummyDllWriter(private val executor: Il2CppExecutor) {
         const val METHOD_STATIC = 0x0010
         const val METHOD_ABSTRACT = 0x0400
         const val METHOD_PINVOKE = 0x2000
+        const val METHOD_IMPL_CODE_TYPE_MASK = 0x0003
+        const val METHOD_IMPL_RUNTIME = 0x0003
+        const val METHOD_IMPL_INTERNAL_CALL = 0x1000
         const val UNSET_SLOT = 65535
     }
 }

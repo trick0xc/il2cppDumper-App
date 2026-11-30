@@ -89,7 +89,10 @@ private const val RELA64_SIZE = 24L
 
 private val RebasedTags = setOf(
     DT_PLTGOT, DT_HASH, DT_STRTAB, DT_SYMTAB, DT_RELA,
-    DT_INIT, DT_FINI, DT_REL, DT_JMPREL, DT_INIT_ARRAY, DT_FINI_ARRAY
+    DT_INIT, DT_FINI, DT_REL, DT_JMPREL, DT_INIT_ARRAY, DT_FINI_ARRAY,
+    // Sem isto, um dump com imageBase != 0 e so DT_GNU_HASH (comum em arm64)
+    // procura a hash table no endereco nao rebaseado e fica sem simbolos.
+    DT_GNU_HASH
 )
 
 private fun List<Segment>.offsetOf(va: Long): Long {
@@ -208,17 +211,25 @@ class ElfImage private constructor(
     var relocationsUnsupported: Int = 0
         private set
 
+    /** Falhas ao aplicar relocacoes; vazio quando tudo foi lido ate o fim. */
+    val relocationErrors: MutableList<String> = ArrayList()
+
     fun applyRelocations() {
         if (isDumped) return
         relocationFormat = ""
         relocationsApplied = 0
         relocationsUnsupported = 0
+        relocationErrors.clear()
         // A library may carry either the classic tables or Android's packed ones.
         // Newer NDK builds ship only the packed form, and an image whose packed
         // relocations are ignored comes out with every pointer in .data.rel.ro at
         // zero, which looks exactly like "registrations not found".
         runCatching { if (is64) applyRela() else applyRel() }
+            .onFailure { relocationErrors += "tabela ${if (is64) "RELA" else "REL"} interrompida: $it" }
+        // A failure in the middle of the packed stream leaves the relocations before
+        // it applied, so say so instead of looking like an image that had none.
         runCatching { applyAndroidPacked() }
+            .onFailure { relocationErrors += "relocacoes APS2 interrompidas no meio (aplicacao parcial): $it" }
     }
 
     /**
