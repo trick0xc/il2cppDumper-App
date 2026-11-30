@@ -296,6 +296,7 @@ class DumpService : Service() {
                 putExtra("t.metadataEntry", target.metadataEntry)
                 putStringArrayListExtra("t.apks", ArrayList(target.apks))
                 putExtra("t.metadataEmbedded", target.metadataEmbedded)
+                putExtra("t.il2cppMerged", target.il2cppMerged)
                 putExtra(EXTRA_OUTPUT_DIR, outputDir.absolutePath)
                 putExtra(EXTRA_DUMP_CS, outputs.dumpCs)
                 putExtra(EXTRA_SCRIPT, outputs.script)
@@ -318,7 +319,8 @@ class DumpService : Service() {
                 metadataSource = s("metadataSource") ?: return null,
                 metadataEntry = s("metadataEntry").orEmpty(),
                 apks = intent.getStringArrayListExtra("t.apks").orEmpty(),
-                metadataEmbedded = intent.getBooleanExtra("t.metadataEmbedded", false)
+                metadataEmbedded = intent.getBooleanExtra("t.metadataEmbedded", false),
+                il2cppMerged = intent.getBooleanExtra("t.il2cppMerged", false)
             )
         }
 

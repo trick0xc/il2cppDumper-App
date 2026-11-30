@@ -30,6 +30,11 @@ data class Il2CppTarget(
      * extraido, ou o APK com [metadataEntry] apontando para ele). Standoff 2.
      */
     val metadataEmbedded: Boolean = false,
+    /**
+     * Sem libil2cpp.so: o IL2CPP inteiro e o metadata estao dentro do
+     * libunity.so ([libraryPath]). O Standoff 2 faz isso, com o metadata embaralhado.
+     */
+    val il2cppMerged: Boolean = false,
     // So para mostrar na tela.
     val versionCode: Long = 0L,
     val targetSdk: Int = 0,
@@ -84,8 +89,10 @@ object ApkSource {
         // Ter libil2cpp.so e libunity.so lado a lado e um teste barato que deixa de
         // fora quem nao e Unity; a busca do metadata em si fica para a hora do dump.
         val loose = findMetadata(apks)
-        val metadata = loose ?: findEmbeddedHost(info, apks) ?: return null
-        val library = findLibrary(info, apks) ?: return null
+        // Ultimo caso: so o libunity.so, com o IL2CPP linkado dentro dele.
+        val merged = if (loose == null) findMergedUnity(info, apks) else null
+        val metadata = loose ?: merged?.let { it.containerOrPath() } ?: findEmbeddedHost(info, apks) ?: return null
+        val library = merged ?: findLibrary(info, apks) ?: return null
 
         val packageInfo = runCatching { pm.getPackageInfo(info.packageName, 0) }.getOrNull()
         val versionName = packageInfo?.versionName.orEmpty()
@@ -114,6 +121,7 @@ object ApkSource {
             metadataEntry = metadata.second,
             apks = apks,
             metadataEmbedded = loose == null,
+            il2cppMerged = merged != null,
             versionCode = versionCode,
             targetSdk = info.targetSdkVersion,
             lastUpdate = packageInfo?.lastUpdateTime ?: 0L,
@@ -130,7 +138,10 @@ object ApkSource {
         val name: String,
         val reason: String,
         val size: Long
-    )
+    ) {
+        /** (arquivo, "") quando extraido; (APK, entrada) quando dentro do APK. */
+        fun containerOrPath(): Pair<String, String> = if (source.isEmpty()) path to "" else source to path
+    }
 
     private fun apkPaths(info: ApplicationInfo): List<String> {
         val all = mutableListOf<String>()
@@ -256,6 +267,55 @@ object ApkSource {
             if (apks.any { hasEntry(it, "lib/$abi/$LIBRARY_NAME") }) return apk to unity
         }
         return null
+    }
+
+    /**
+     * Um libunity.so sem libil2cpp.so e sem Mono do lado: o IL2CPP foi linkado
+     * dentro dele (Standoff 2). O metadata e procurado la dentro na hora do dump.
+     */
+    private fun findMergedUnity(info: ApplicationInfo, apks: List<String>): LibraryLocation? {
+        val reason = "IL2CPP linkado no $UNITY_NAME (nao ha $LIBRARY_NAME)"
+        val dir = info.nativeLibraryDir?.let { File(it) }
+        if (dir != null) {
+            val unity = File(dir, UNITY_NAME)
+            val names = dir.list().orEmpty()
+            if (unity.canRead() && unity.length() > 0 && LIBRARY_NAME !in names && names.none { it.startsWith("libmono") }) {
+                return LibraryLocation(dir.name, unity.absolutePath, "", UNITY_NAME, reason, unity.length())
+            }
+            if (unity.canRead()) return null
+        }
+        for (abi in abiOrder) {
+            val unity = "lib/$abi/$UNITY_NAME"
+            val apk = apks.firstOrNull { hasEntry(it, unity) } ?: continue
+            val prefix = "lib/$abi/"
+            val others = apks.flatMap { entryNames(it, prefix) }
+            if (others.any { it.endsWith("/$LIBRARY_NAME") || it.substringAfterLast('/').startsWith("libmono") }) return null
+            return LibraryLocation(abi, unity, apk, UNITY_NAME, reason, entrySize(apk, unity))
+        }
+        return null
+    }
+
+    private fun entryNames(apk: String, prefix: String): List<String> = runCatching {
+        ZipFile(apk).use { zip -> zip.entries().asSequence().map { it.name }.filter { it.startsWith(prefix) }.toList() }
+    }.getOrDefault(emptyList())
+
+    /**
+     * Metadata produzido a partir da propria biblioteca (convertido ou recortado):
+     * vai para o cache uma vez e fica mapeado fora do heap. O nome leva o tamanho e
+     * a data da biblioteca, entao uma atualizacao do jogo gera de novo.
+     */
+    fun openDerivedMetadata(
+        target: Il2CppTarget,
+        cacheDir: File,
+        kind: String,
+        onLog: (String) -> Unit,
+        produce: (File) -> Unit
+    ): ByteSource {
+        val family = "${target.packageName}-meta-"
+        val origin = File(target.librarySource.ifEmpty { target.libraryPath })
+        val name = family + stamp(origin) + "-$kind-" + METADATA_NAME
+        val staged = stage(cacheDir, family, name, onLog, produce)
+        return mapPrivate(staged, onLog)
     }
 
     /** Tamanho e versao do metadata solto, lendo so os 8 primeiros bytes. */

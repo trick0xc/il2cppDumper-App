@@ -336,7 +336,10 @@ private fun TargetPanel(
             InfoRow("Por que", target.libraryReason)
             InfoRow("Origem", target.librarySource.ifEmpty { "extraida no aparelho" }, mono = target.librarySource.isNotEmpty())
             InfoRow("Caminho", target.libraryPath, mono = true)
-            if (target.metadataEmbedded) {
+            if (target.il2cppMerged) {
+                InfoRow("Metadata", "dentro do libunity.so junto com o IL2CPP (procurado na hora do dump; " +
+                    "o formato embaralhado do Standoff 2 e convertido)")
+            } else if (target.metadataEmbedded) {
                 InfoRow("Metadata", "embutido no libunity.so (recortado na hora do dump)")
                 InfoRow("Origem", target.metadataSource +
                     if (target.metadataEntry.isNotEmpty()) " -> ${target.metadataEntry}" else "", mono = true)

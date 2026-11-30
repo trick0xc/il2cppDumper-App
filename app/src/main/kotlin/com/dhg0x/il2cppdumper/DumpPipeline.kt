@@ -2,10 +2,14 @@ package com.dhg0x.il2cppdumper
 
 import com.dhg0x.il2cpp.elf.ElfImage
 import com.dhg0x.il2cpp.elf.UnreliableRanges
+import com.dhg0x.il2cpp.il2cpp.BinaryDialect
 import com.dhg0x.il2cpp.il2cpp.Il2CppBinary
 import com.dhg0x.il2cpp.il2cpp.Il2CppExecutor
 import com.dhg0x.il2cpp.io.ByteSource
+import com.dhg0x.il2cpp.metadata.EmbeddedMetadata
 import com.dhg0x.il2cpp.metadata.Metadata
+import com.dhg0x.il2cpp.standoff.StandoffBinary
+import com.dhg0x.il2cpp.standoff.StandoffMetadata
 import com.dhg0x.il2cpp.output.DumpOptions
 import com.dhg0x.il2cpp.output.DummyDllWriter
 import com.dhg0x.il2cpp.output.DumpWriter
@@ -135,7 +139,14 @@ object DumpPipeline {
             }
 
             stage("Lendo o metadata")
-            metadataSource = ApkSource.openMetadata(target, cacheDir, onLog)
+            var standoff = false
+            metadataSource = if (target.il2cppMerged) {
+                val merged = openMergedMetadata(target, library, elf, cacheDir, onLog, check)
+                standoff = merged.second
+                merged.first
+            } else {
+                ApkSource.openMetadata(target, cacheDir, onLog)
+            }
             val metadata = runCatching { Metadata(metadataSource) }.getOrElse { error ->
                 val magic = if (metadataSource.size >= 4) metadataSource.uint32At(0L) else 0L
                 if (magic != SANITY) {
@@ -159,7 +170,13 @@ object DumpPipeline {
             }
 
             stage("Localizando as registrations")
-            val binary = Il2CppBinary.load(elf, metadata)
+            val binary = if (standoff) {
+                val (code, meta) = StandoffBinary.locateRegistrations(elf, metadata) { onLog("  $it") }
+                Il2CppBinary.load(elf, metadata, code, meta, StandoffBinary)
+            } else {
+                Il2CppBinary.load(elf, metadata)
+            }
+            if (binary.dialect != BinaryDialect.Standard) onLog("structs do binario no layout: ${binary.dialect.name}")
             onLog("CodeRegistration 0x${binary.codeRegistrationAddress.toString(16)}")
             onLog("MetadataRegistration 0x${binary.metadataRegistrationAddress.toString(16)}")
             binary.integrity.lines().forEach(onLog)
@@ -203,6 +220,56 @@ object DumpPipeline {
     }
 
     private const val SANITY = 0xFAB11BAFL
+
+    /**
+     * Metadata de um jogo sem libil2cpp.so: esta dentro do libunity.so. Primeiro o
+     * formato embaralhado do Standoff 2 (convertido para v31); se nao for ele, um
+     * global-metadata.dat em claro embutido. O resultado vai para o cache, entao a
+     * conversao so roda na primeira vez. Devolve a fonte e se e do Standoff.
+     */
+    private fun openMergedMetadata(
+        target: Il2CppTarget,
+        library: ByteSource,
+        elf: ElfImage,
+        cacheDir: File,
+        onLog: (String) -> Unit,
+        check: () -> Unit
+    ): Pair<ByteSource, Boolean> {
+        val rodata = elf.sectionNamed(".rodata")
+        val from = rodata?.offset ?: 0L
+        val until = rodata?.let { it.offset + it.size } ?: library.size
+        val base = StandoffMetadata.locate(library, from, until, check)
+        if (base >= 0L) {
+            onLog("metadata do Standoff 2 em +0x${base.toString(16)} do ${target.libraryName} (cabecalho e structs embaralhados)")
+            val source = ApkSource.openDerivedMetadata(target, cacheDir, "standoff", onLog) { destination ->
+                val converted = StandoffMetadata.convert(library, base, check)
+                converted.notes.forEach { onLog("  $it") }
+                onLog("  convertido para v31 padrao: ${converted.metadata.size} bytes")
+                destination.writeBytes(converted.metadata)
+            }
+            return source to true
+        }
+        onLog("procurando um global-metadata.dat em claro dentro do ${target.libraryName}")
+        val found = EmbeddedMetadata.find(library, check)
+            ?: throw IllegalStateException(
+                "metadata nao achado dentro do ${target.libraryName}: nem no formato do Standoff 2 nem em claro"
+            )
+        onLog("  metadata v${found.version} em +0x${found.offset.toString(16)}, ${found.length} bytes")
+        val source = ApkSource.openDerivedMetadata(target, cacheDir, "embedded", onLog) { destination ->
+            val chunk = ByteArray(BUFFER)
+            destination.outputStream().use { out ->
+                var at = 0L
+                while (at < found.length) {
+                    check()
+                    val length = minOf(chunk.size.toLong(), found.length - at).toInt()
+                    library.copyOut(found.offset + at, chunk, 0, length)
+                    out.write(chunk, 0, length)
+                    at += length
+                }
+            }
+        }
+        return source to false
+    }
 
     private fun saveSource(source: ByteSource, file: File, check: () -> Unit) {
         val chunk = ByteArray(BUFFER)
