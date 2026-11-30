@@ -5,11 +5,18 @@ import com.dhg0x.il2cpp.elf.UnreliableRanges
 import com.dhg0x.il2cpp.il2cpp.BinaryDialect
 import com.dhg0x.il2cpp.il2cpp.Il2CppBinary
 import com.dhg0x.il2cpp.il2cpp.Il2CppExecutor
+import com.dhg0x.il2cpp.index.DumpIndex
+import com.dhg0x.il2cpp.scripts.AnalysisScripts
 import com.dhg0x.il2cpp.io.ByteSource
 import com.dhg0x.il2cpp.metadata.EmbeddedMetadata
 import com.dhg0x.il2cpp.metadata.Metadata
 import com.dhg0x.il2cpp.standoff.StandoffBinary
+import com.dhg0x.il2cpp.standoff.StandoffDiagnostics
 import com.dhg0x.il2cpp.standoff.StandoffMetadata
+import com.dhg0x.il2cpp.standoff.StandoffProfile
+import com.dhg0x.il2cpp.unreal.UnrealImage
+import com.dhg0x.il2cpp.unreal.UnrealReflection
+import com.dhg0x.il2cpp.unreal.UnrealSdkWriter
 import com.dhg0x.il2cpp.output.DumpOptions
 import com.dhg0x.il2cpp.output.DummyDllWriter
 import com.dhg0x.il2cpp.output.DumpWriter
@@ -27,7 +34,9 @@ data class DumpOutputs(
     val dumpCs: Boolean = true,
     val script: Boolean = true,
     val header: Boolean = true,
-    val dummyDll: Boolean = true
+    val dummyDll: Boolean = true,
+    /** Menos RAM: sem cache de strings e caches soltos entre as saidas (mais lento). */
+    val lowMemory: Boolean = false
 )
 
 /**
@@ -66,7 +75,11 @@ object DumpPipeline {
          * true: devolve a sessao aberta (ELF, metadata, binario) para a analise de
          * codigo usar sem carregar tudo de novo; quem recebe tem que fechar.
          */
-        keepSession: Boolean = false
+        keepSession: Boolean = false,
+        /** Onde guardar o indice de cada versao para comparar com a proxima; null = nao guardar. */
+        historyDir: File? = null,
+        /** Perfil do Standoff importado pelo usuario (JSON), tentado antes do embutido. */
+        standoffProfile: File? = null
     ): DumpSession? {
         outputDir.mkdirs()
         val meter = MemoryMeter()
@@ -87,9 +100,18 @@ object DumpPipeline {
         var kept: DumpSession? = null
         try {
             stage("Preparando a biblioteca")
-            onLog("host IL2CPP: ${target.libraryName} - ${target.libraryReason}")
+            onLog("${if (target.isUnreal) "lib Unreal" else "host IL2CPP"}: ${target.libraryName} - ${target.libraryReason}")
             library = ApkSource.openLibrary(target, cacheDir, onLog)
             onLog("${target.libraryName}  ${library.size} bytes  ${target.abi}")
+
+            if (target.isUnreal) {
+                dumpUnreal(target, library, outputDir, stage, onLog, check)
+                indexAndCompare(outputDir, "SDK.h", target, historyDir, stage, onLog)
+                onLog("Total ${(System.currentTimeMillis() - started) / 1000}s")
+                onLog(outputDir.absolutePath)
+                stage("Concluido")
+                return null
+            }
 
             stage("Desempacotando")
             val unpack = SourceProtector.unpack(library)
@@ -104,7 +126,12 @@ object DumpPipeline {
             }
 
             stage("Lendo o ELF")
-            val elf = ElfImage.parse(library)
+            val elf = if (target.dumpBase != 0L) {
+                onLog("lib dumpada da memoria, base 0x${target.dumpBase.toString(16)} (sem aplicar relocacoes)")
+                ElfImage.parseDump(library, target.dumpBase)
+            } else {
+                ElfImage.parse(library)
+            }
             // Toda secao cujo CRC32 nao fechou continua cifrada. As janelas dela
             // ficam marcadas para que qualquer leitura de lá seja recusada em vez de
             // emitida como se fosse dado real.
@@ -141,7 +168,7 @@ object DumpPipeline {
             stage("Lendo o metadata")
             var standoff = false
             metadataSource = if (target.il2cppMerged) {
-                val merged = openMergedMetadata(target, library, elf, cacheDir, onLog, check)
+                val merged = openMergedMetadata(target, library, elf, cacheDir, outputDir, standoffProfile, onLog, check)
                 standoff = merged.second
                 merged.first
             } else {
@@ -170,9 +197,19 @@ object DumpPipeline {
             }
 
             stage("Localizando as registrations")
+            val manualRegistrations = target.codeRegistration != 0L && target.metadataRegistration != 0L
+            if (manualRegistrations) {
+                onLog("registrations informadas: code 0x${target.codeRegistration.toString(16)}, metadata 0x${target.metadataRegistration.toString(16)}")
+            }
             val binary = if (standoff) {
-                val (code, meta) = StandoffBinary.locateRegistrations(elf, metadata) { onLog("  $it") }
+                val (code, meta) = if (manualRegistrations) {
+                    target.codeRegistration to target.metadataRegistration
+                } else {
+                    StandoffBinary.locateRegistrations(elf, metadata) { onLog("  $it") }
+                }
                 Il2CppBinary.load(elf, metadata, code, meta, StandoffBinary)
+            } else if (manualRegistrations) {
+                Il2CppBinary.load(elf, metadata, target.codeRegistration, target.metadataRegistration)
             } else {
                 Il2CppBinary.load(elf, metadata)
             }
@@ -181,9 +218,21 @@ object DumpPipeline {
             onLog("MetadataRegistration 0x${binary.metadataRegistrationAddress.toString(16)}")
             binary.integrity.lines().forEach(onLog)
             val executor = Il2CppExecutor(metadata, binary)
+            if (outputs.lowMemory) {
+                metadata.cacheStrings = false
+                onLog("modo pouca memoria: sem cache de strings, caches soltos entre as saidas")
+            }
+            // Entre uma saida e outra: no modo pouca memoria, solta os caches e coleta.
+            val between: () -> Unit = {
+                if (outputs.lowMemory) {
+                    executor.trimCaches()
+                    System.gc()
+                }
+            }
 
             if (outputs.dumpCs) {
                 write(outputDir, "dump.cs", stage, onLog, check) { DumpWriter(executor, DumpOptions()).write(it) }
+                between()
             }
             if (outputs.script) {
                 write(outputDir, "script.json", stage, onLog, check) { ScriptWriter(executor).writeScript(it) }
@@ -191,9 +240,15 @@ object DumpPipeline {
                     ScriptWriter(executor).writeStringLiterals(it)
                 }
             }
+            if (outputs.script) {
+                writeScripts(outputDir, target, onLog)
+                between()
+            }
             if (outputs.header) {
                 write(outputDir, "il2cpp.h", stage, onLog, check) { HeaderWriter(executor).write(it) }
+                between()
             }
+            if (outputs.dumpCs) indexAndCompare(outputDir, "dump.cs", target, historyDir, stage, onLog)
             if (outputs.dummyDll) {
                 writeDummyDll(outputDir, executor, dummyDllAttributes, stage, onLog, check)
             }
@@ -220,6 +275,120 @@ object DumpPipeline {
     }
 
     private const val SANITY = 0xFAB11BAFL
+    private const val HISTORY_KEEP = 5
+
+    /**
+     * O libunity.so tem cara de Standoff (LoadMetadataFile trocado) mesmo sem perfil
+     * que valide: ha um cabecalho candidato. Ai vale o diagnostico em vez de tentar
+     * o metadata em claro.
+     */
+    private fun looksLikeStandoff(library: ByteSource, from: Long, until: Long): Boolean {
+        val probe = java.io.StringWriter()
+        StandoffDiagnostics.write(library, from, until, probe)
+        return "== candidato em" in probe.toString()
+    }
+
+    /** ida_script.py, ghidra_script.py e frida_hooks.js, todos lendo o script.json. */
+    private fun writeScripts(outputDir: File, target: Il2CppTarget, onLog: (String) -> Unit) {
+        runCatching { AnalysisScripts.writeTo(outputDir, target.libraryName) }
+            .onSuccess { onLog("scripts: ${it.joinToString(", ") { file -> file.name }} (leem o script.json)") }
+            .onFailure { onLog("  AVISO: scripts nao gerados: ${it.message ?: it}") }
+    }
+
+    /**
+     * Indice do dump (index.tsv, para o visualizador) e comparacao com o dump
+     * anterior do mesmo jogo (diff.txt). O historico guarda as ultimas versoes.
+     */
+    private fun indexAndCompare(
+        outputDir: File,
+        sourceName: String,
+        target: Il2CppTarget,
+        historyDir: File?,
+        stage: (String) -> Unit,
+        onLog: (String) -> Unit
+    ) {
+        val source = File(outputDir, sourceName)
+        if (!source.isFile) return
+        stage("Indexando")
+        val index = File(outputDir, INDEX_NAME)
+        val entries = runCatching { DumpIndex.build(source, index) }.getOrElse {
+            onLog("  AVISO: indice nao gerado: ${it.message ?: it}")
+            return
+        }
+        onLog("$INDEX_NAME  $entries entradas")
+        if (historyDir == null) return
+        historyDir.mkdirs()
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())
+        val version = target.versionName.ifEmpty { "sem-versao" }.filter { it.isLetterOrDigit() || it in "._-" }
+        val previous = historyDir.listFiles { f -> f.name.endsWith(".tsv") }?.maxByOrNull { it.lastModified() }
+        val snapshot = File(historyDir, "${version}_$stamp.tsv")
+        index.copyTo(snapshot, overwrite = true)
+        if (previous != null) {
+            val diffFile = File(outputDir, DIFF_NAME)
+            val summary = diffFile.bufferedWriter().use { out ->
+                DumpIndex.diff(previous, snapshot, out, previous.nameWithoutExtension, snapshot.nameWithoutExtension)
+            }
+            onLog("comparado com ${previous.nameWithoutExtension}: $summary (${diffFile.name})")
+        } else {
+            File(outputDir, DIFF_NAME).delete()
+            onLog("primeiro dump guardado no historico; o proximo vai ser comparado com este")
+        }
+        historyDir.listFiles { f -> f.name.endsWith(".tsv") }?.sortedByDescending { it.lastModified() }
+            ?.drop(HISTORY_KEEP)?.forEach { it.delete() }
+    }
+
+    const val INDEX_NAME = "index.tsv"
+    const val DIFF_NAME = "diff.txt"
+
+    fun historyDirFor(filesDir: File, target: Il2CppTarget) = File(filesDir, "historico/${target.packageName}")
+
+    /**
+     * Unreal Engine 4.22+: le as tabelas de reflexao que o UnrealHeaderTool deixa
+     * no libUE4.so (classes, structs, enums, propriedades com offset e funcoes
+     * nativas) e escreve SDK.h. Nao precisa do jogo rodando.
+     */
+    private fun dumpUnreal(
+        target: Il2CppTarget,
+        library: ByteSource,
+        outputDir: File,
+        stage: (String) -> Unit,
+        onLog: (String) -> Unit,
+        check: () -> Unit
+    ) {
+        stage("Lendo o ELF")
+        val elf = if (target.dumpBase != 0L) ElfImage.parseDump(library, target.dumpBase) else ElfImage.parse(library)
+        elf.applyRelocations()
+        elf.relocationErrors.forEach { onLog("  AVISO: $it") }
+        onLog("ELF ${if (elf.is64) 64 else 32} bits, relocacoes ${elf.relocationFormat.ifEmpty { "RELA" }}")
+        if (!elf.is64) onLog("  AVISO: so arm64 foi conferido; uma lib de 32 bits provavelmente nao vai sair")
+        val image = UnrealImage(elf)
+        val version = UnrealReflection.engineVersion(image, library)
+        onLog("Unreal Engine ${version ?: "(versao nao achada)"}")
+        UnrealReflection.support(version)?.let { onLog("  AVISO: $it") }
+
+        stage("Lendo a reflexao")
+        val reflection = UnrealReflection.read(image, check)
+        reflection.notes.forEach { onLog("  $it") }
+        if (reflection.types.isEmpty()) {
+            throw IllegalStateException(
+                "nenhuma tabela de reflexao achada no Unreal ${version ?: "?"} (layout diferente do 4.22 ou lib protegida). " +
+                    "Mande o ${target.libraryName} para adicionar esta versao."
+            )
+        }
+        val classes = reflection.types.count { it.kind == UnrealReflection.Kind.CLASS }
+        if (classes < 50) onLog("  AVISO: so $classes classes; o layout desta versao provavelmente nao bate com o 4.22")
+        val packages = reflection.types.groupBy { it.packageName }
+        val game = packages.keys.filter { it.startsWith("/Script/") }
+            .maxByOrNull { pkg -> packages.getValue(pkg).count { it.kind == UnrealReflection.Kind.CLASS && it.superName in GAME_BASES } }
+        game?.let { onLog("  pacote do jogo provavel: $it (${packages.getValue(it).size} tipos)") }
+
+        write(outputDir, "SDK.h", stage, onLog, check) { UnrealSdkWriter(reflection, version).write(it) }
+        write(outputDir, "script.json", stage, onLog, check) { AnalysisScripts.writeUnrealScriptJson(reflection, it) }
+        writeScripts(outputDir, target, onLog)
+    }
+
+    /** Classes base que um jogo costuma estender; ajuda a apontar o pacote do jogo no log. */
+    private val GAME_BASES = setOf("ACharacter", "APawn", "AGameModeBase", "AGameMode", "APlayerController", "AActor")
 
     /**
      * Metadata de um jogo sem libil2cpp.so: esta dentro do libunity.so. Primeiro o
@@ -232,17 +401,38 @@ object DumpPipeline {
         library: ByteSource,
         elf: ElfImage,
         cacheDir: File,
+        outputDir: File,
+        profileFile: File?,
         onLog: (String) -> Unit,
         check: () -> Unit
     ): Pair<ByteSource, Boolean> {
         val rodata = elf.sectionNamed(".rodata")
         val from = rodata?.offset ?: 0L
         val until = rodata?.let { it.offset + it.size } ?: library.size
-        val base = StandoffMetadata.locate(library, from, until, check)
+        val imported = profileFile?.takeIf { it.isFile }?.let { file ->
+            runCatching { StandoffProfile.fromJson(file.readText()) }
+                .onFailure { onLog("  AVISO: perfil ${file.name} invalido: ${it.message}") }
+                .getOrNull()
+        }
+        var profile = StandoffProfile.DEFAULT
+        var base = -1L
+        for (candidate in listOfNotNull(imported, StandoffProfile.DEFAULT)) {
+            base = StandoffMetadata.locate(library, from, until, check, candidate)
+            if (base >= 0L) { profile = candidate; break }
+        }
+        if (base < 0L && looksLikeStandoff(library, from, until)) {
+            val report = File(outputDir, "standoff_diagnostico.txt")
+            report.bufferedWriter().use { StandoffDiagnostics.write(library, from, until, it) }
+            throw IllegalStateException(
+                "o layout do metadata do Standoff mudou (atualizacao do jogo?): nenhum perfil validou. " +
+                    "Mande ${report.name} (na pasta de saida) para montar o perfil novo."
+            )
+        }
         if (base >= 0L) {
-            onLog("metadata do Standoff 2 em +0x${base.toString(16)} do ${target.libraryName} (cabecalho e structs embaralhados)")
-            val source = ApkSource.openDerivedMetadata(target, cacheDir, "standoff", onLog) { destination ->
-                val converted = StandoffMetadata.convert(library, base, check)
+            onLog("metadata do Standoff 2 em +0x${base.toString(16)} do ${target.libraryName} (perfil ${profile.name})")
+            runCatching { File(outputDir, "standoff_profile.json").writeText(profile.toJson()) }
+            val source = ApkSource.openDerivedMetadata(target, cacheDir, "standoff-${profile.name}", onLog) { destination ->
+                val converted = StandoffMetadata.convert(library, base, check, profile)
                 converted.notes.forEach { onLog("  $it") }
                 onLog("  convertido para v31 padrao: ${converted.metadata.size} bytes")
                 destination.writeBytes(converted.metadata)

@@ -27,47 +27,9 @@ import java.nio.ByteOrder
 object StandoffMetadata {
 
     /** Tamanho do cabecalho embaralhado (95 dwords). */
-    const val HEADER_SIZE = 0x17C
+    val HEADER_SIZE: Int get() = StandoffProfile.DEFAULT.headerSize
 
     class LayoutMismatch(message: String) : IllegalStateException(message)
-
-    /** Uma secao: onde o cabecalho guarda offset/count/size e o tamanho do elemento (0 = bytes). */
-    private class Sec(val name: String, val off: Int, val count: Int, val size: Int, val elem: Int)
-
-    // Na ordem do cabecalho v31. -1 = este cabecalho nao guarda o valor.
-    private val SECTIONS = listOf(
-        Sec("stringLiteral", 0x008, 0x148, 0x15C, 4),
-        Sec("stringLiteralData", 0x090, -1, -1, 0),
-        Sec("string", 0x0C8, -1, 0x060, 0),
-        Sec("events", 0x09C, 0x174, 0x100, 24),
-        Sec("properties", 0x0A4, 0x0AC, 0x144, 20),
-        Sec("methods", 0x12C, 0x150, 0x0B4, 32),
-        Sec("parameterDefaultValues", 0x08C, 0x020, 0x044, 12),
-        Sec("fieldDefaultValues", 0x130, 0x14C, 0x040, 12),
-        Sec("fieldAndParameterDefaultValueData", 0x028, -1, 0x00C, 0),
-        Sec("fieldMarshaledSizes", 0x03C, 0x110, 0x160, 12),
-        Sec("parameters", 0x164, 0x05C, 0x000, 12),
-        Sec("fields", 0x158, 0x13C, 0x120, 12),
-        Sec("genericParameters", 0x010, 0x124, 0x170, 14),
-        Sec("genericParameterConstraints", 0x0B8, 0x0BC, 0x004, 4),
-        Sec("genericContainers", 0x0E8, 0x168, 0x094, 16),
-        Sec("nestedTypes", 0x104, 0x0E4, 0x0F4, 4),
-        Sec("interfaces", 0x07C, 0x0D8, 0x0F0, 4),
-        Sec("vtableMethods", 0x06C, 0x0EC, 0x128, 4),
-        Sec("interfaceOffsets", 0x0D4, 0x11C, 0x04C, 8),
-        Sec("typeDefinitions", 0x178, 0x024, 0x070, 82),
-        Sec("images", 0x0F8, 0x074, 0x084, 36),
-        Sec("assemblies", 0x080, 0x0FC, 0x0A8, 68),
-        Sec("fieldRefs", 0x108, 0x01C, 0x0C4, 8),
-        Sec("referencedAssemblies", 0x114, 0x0C0, 0x0B0, 4),
-        Sec("attributeData", 0x018, -1, 0x038, 0),
-        Sec("attributeDataRange", 0x098, 0x10C, 0x034, 8),
-        Sec("unresolvedVirtualCallParameterTypes", 0x154, 0x078, -1, 4),
-        Sec("unresolvedVirtualCallParameterRanges", 0x0DC, 0x058, -1, 8),
-        Sec("windowsRuntimeTypeNames", -1, -1, -1, 8),
-        Sec("windowsRuntimeStrings", -1, -1, -1, 0),
-        Sec("exportedTypeDefinitions", 0x014, 0x0E0, 0x054, 4)
-    )
 
     private const val S_STRING_LITERAL = 0
     private const val S_STRING_LITERAL_DATA = 1
@@ -105,25 +67,33 @@ object StandoffMetadata {
      * Acha o blob dentro do [host] (o libunity.so inteiro) procurando um cabecalho
      * cujo layout feche. Devolve o offset no arquivo ou -1.
      */
-    fun locate(host: ByteSource, from: Long = 0L, until: Long = host.size, checkCancelled: () -> Unit = {}): Long {
+    fun locate(
+        host: ByteSource,
+        from: Long = 0L,
+        until: Long = host.size,
+        checkCancelled: () -> Unit = {},
+        profile: StandoffProfile = StandoffProfile.DEFAULT
+    ): Long {
         var at = from and 3L.inv()
-        val end = until - HEADER_SIZE
+        val end = until - profile.headerSize
         var tick = 0
         while (at < end) {
             if (++tick and 0xFFFFF == 0) checkCancelled()
             // A primeira secao no arquivo comeca logo apos o cabecalho.
-            if (host.int32At(at + 0x0A4) == HEADER_SIZE && headerLooksRight(host, at)) return at
+            if (host.int32At(at + profile.anchor) == profile.headerSize && headerLooksRight(host, at, profile)) return at
             at += 4
         }
         return -1L
     }
 
-    private fun headerLooksRight(host: ByteSource, base: Long): Boolean = runCatching {
-        readSections(host, base)
+    private fun headerLooksRight(host: ByteSource, base: Long, profile: StandoffProfile): Boolean = runCatching {
+        readSections(host, base, profile)
         true
     }.getOrDefault(false)
 
-    private fun readSections(host: ByteSource, base: Long): List<Found> {
+    private fun readSections(host: ByteSource, base: Long, profile: StandoffProfile): List<Found> {
+        val SECTIONS = profile.sections
+        val HEADER_SIZE = profile.headerSize
         fun dword(pos: Int): Long = host.uint32At(base + pos)
         val limit = host.size - base
         val starts = SECTIONS.map { if (it.off < 0) -1L else dword(it.off) }
@@ -158,8 +128,15 @@ object StandoffMetadata {
     }
 
     /** Converte o blob em [base] para um global-metadata.dat v31 padrao. */
-    fun convert(host: ByteSource, base: Long, checkCancelled: () -> Unit = {}): Converted {
-        val sections = readSections(host, base)
+    fun convert(
+        host: ByteSource,
+        base: Long,
+        checkCancelled: () -> Unit = {},
+        profile: StandoffProfile = StandoffProfile.DEFAULT
+    ): Converted {
+        val sections = readSections(host, base, profile)
+        val SECTIONS = profile.sections
+        val p = profile
         val notes = ArrayList<String>()
         val blob = Blob(host, base)
 
@@ -181,7 +158,7 @@ object StandoffMetadata {
         notes += "metadata v39 do Standoff: ${typeDefCount} tipos, ${sections[S_METHODS].count} metodos, " +
             "${sections[S_FIELDS].count} campos, indices de 2 bytes para tipos e containers"
 
-        validate(blob, sections)
+        validate(blob, sections, p)
         checkCancelled()
 
         // Monta a saida: cabecalho v31 (0x100) e as secoes na ordem padrao.
@@ -191,39 +168,54 @@ object StandoffMetadata {
             val found = sections[index]
             writers += when (index) {
                 S_STRING_LITERAL -> convertStringLiterals(blob, found, sections[S_STRING_LITERAL_DATA])
-                S_EVENTS -> records(blob, found, 24) { r, o ->
-                    o.i(r.u32(16)); o.i(r.u32(4)); o.i(r.u32(8)); o.i(r.u32(12)); o.i(r.u32(20)); o.i(r.u32(0))
+                S_EVENTS -> {
+                    val f = p.fields("events", "name", "type", "add", "remove", "raise", "token")
+                    records(blob, found, 24) { r, o -> for (x in f) o.i(r.u32(x)) }
                 }
-                S_PROPERTIES -> records(blob, found, 20) { r, o ->
-                    o.i(r.u32(4)); o.i(r.u32(0)); o.i(r.u32(16)); o.i(r.u32(8)); o.i(r.u32(12))
+                S_PROPERTIES -> {
+                    val f = p.fields("properties", "name", "get", "set", "attrs", "token")
+                    records(blob, found, 20) { r, o -> for (x in f) o.i(r.u32(x)) }
                 }
-                S_METHODS -> records(blob, found, 36) { r, o ->
-                    o.i(r.u32(18)); o.i(r.idx16(2)); o.i(r.u32(10)); o.i(r.u32(6)); o.i(r.u32(28))
-                    o.i(r.idx16(14)); o.i(r.u32(24))
-                    o.h(r.u16(22)); o.h(r.u16(16)); o.h(r.u16(0)); o.h(r.u16(4))
+                S_METHODS -> {
+                    val f = p.fields("methods", "name", "declaringType", "returnType", "returnParameterToken", "parameterStart",
+                        "genericContainer", "token", "flags", "iflags", "slot", "parameterCount")
+                    records(blob, found, 36) { r, o ->
+                        o.i(r.u32(f[0])); o.i(r.idx16(f[1])); o.i(r.u32(f[2])); o.i(r.u32(f[3])); o.i(r.u32(f[4]))
+                        o.i(r.idx16(f[5])); o.i(r.u32(f[6]))
+                        o.h(r.u16(f[7])); o.h(r.u16(f[8])); o.h(r.u16(f[9])); o.h(r.u16(f[10]))
+                    }
                 }
-                S_PARAM_DEFAULTS -> records(blob, found, 12) { r, o -> o.i(r.u32(4)); o.i(r.u32(8)); o.i(r.u32(0)) }
-                S_FIELD_DEFAULTS -> records(blob, found, 12) { r, o -> o.i(r.u32(8)); o.i(r.u32(4)); o.i(r.u32(0)) }
-                S_MARSHALED -> records(blob, found, 12) { r, o -> o.i(r.u32(0)); o.i(r.u32(4)); o.i(r.u32(8)) }
-                S_PARAMETERS -> records(blob, found, 12) { r, o -> o.i(r.u32(0)); o.i(r.u32(8)); o.i(r.u32(4)) }
-                S_FIELDS -> records(blob, found, 12) { r, o -> o.i(r.u32(0)); o.i(r.u32(8)); o.i(r.u32(4)) }
-                S_GENERIC_PARAMS -> records(blob, found, 16) { r, o ->
-                    o.i(r.idx16(8)); o.i(r.u32(0)); o.h(r.u16(10)); o.h(r.u16(4)); o.h(r.u16(6)); o.h(r.u16(12))
+                S_PARAM_DEFAULTS -> threeInts(blob, found, p.fields("parameterDefaultValues", "parameter", "type", "data"))
+                S_FIELD_DEFAULTS -> threeInts(blob, found, p.fields("fieldDefaultValues", "field", "type", "data"))
+                S_MARSHALED -> threeInts(blob, found, p.fields("fieldMarshaledSizes", "field", "type", "size"))
+                S_PARAMETERS -> threeInts(blob, found, p.fields("parameters", "name", "token", "type"))
+                S_FIELDS -> threeInts(blob, found, p.fields("fields", "name", "type", "token"))
+                S_GENERIC_PARAMS -> {
+                    val f = p.fields("genericParameters", "owner", "name", "constraintsStart", "constraintsCount", "num", "flags")
+                    records(blob, found, 16) { r, o ->
+                        o.i(r.idx16(f[0])); o.i(r.u32(f[1])); o.h(r.u16(f[2])); o.h(r.u16(f[3])); o.h(r.u16(f[4])); o.h(r.u16(f[5]))
+                    }
                 }
-                S_GENERIC_CONTAINERS -> records(blob, found, 16) { r, o ->
-                    o.i(r.u32(12)); o.i(r.u32(4)); o.i(r.u32(0)); o.i(r.u32(8))
+                S_GENERIC_CONTAINERS -> {
+                    val f = p.fields("genericContainers", "owner", "argc", "isMethod", "parameterStart")
+                    records(blob, found, 16) { r, o -> for (x in f) o.i(r.u32(x)) }
                 }
-                S_TYPE_DEFS -> convertTypeDefinitions(blob, found, sections)
-                S_IMAGES -> records(blob, found, 40) { r, o ->
-                    o.i(r.u32(0)); o.i(r.u32(26)); o.i(r.idx16(24)); o.i(r.u32(12)); o.i(r.idx16(34)); o.i(r.u32(16))
-                    o.i(r.u32(4)); o.i(r.u32(20)); o.i(r.u32(30)); o.i(r.u32(8))
+                S_TYPE_DEFS -> convertTypeDefinitions(blob, found, sections, p)
+                S_IMAGES -> {
+                    val f = p.fields("images", "name", "assembly", "typeStart", "typeCount", "exportedTypeStart", "exportedTypeCount",
+                        "entryPoint", "token", "caStart", "caCount")
+                    records(blob, found, 40) { r, o ->
+                        o.i(r.u32(f[0])); o.i(r.u32(f[1])); o.i(r.idx16(f[2])); o.i(r.u32(f[3])); o.i(r.idx16(f[4])); o.i(r.u32(f[5]))
+                        o.i(r.u32(f[6])); o.i(r.u32(f[7])); o.i(r.u32(f[8])); o.i(r.u32(f[9]))
+                    }
                 }
-                S_ASSEMBLIES -> records(blob, found, 64) { r, o ->
-                    o.i(r.u32(64)); o.i(r.u32(48)); o.i(r.u32(52)); o.i(r.u32(60))
-                    // Il2CppAssemblyNameDefinition
-                    o.i(r.u32(12)); o.i(r.u32(44)); o.i(r.u32(36)); o.i(r.u32(0)); o.i(r.u32(20)); o.i(r.u32(16))
-                    o.i(r.u32(4)); o.i(r.u32(40)); o.i(r.u32(8)); o.i(r.u32(24))
-                    o.i(r.u32(28)); o.i(r.u32(32))
+                S_ASSEMBLIES -> {
+                    val f = p.fields("assemblies", "image", "token", "refStart", "refCount", "name", "culture", "publicKey",
+                        "hashAlg", "hashLen", "flags", "major", "minor", "build", "revision", "publicKeyToken")
+                    records(blob, found, 64) { r, o ->
+                        for (k in 0 until 14) o.i(r.u32(f[k]))
+                        o.i(r.u32(f[14])); o.i(r.u32(f[14] + 4))
+                    }
                 }
                 // Estas ja estao na ordem padrao (dois campos de 4 bytes ou um so).
                 else -> blob.copy(found.offset, found.bytes)
@@ -281,35 +273,48 @@ object StandoffMetadata {
      * Il2CppTypeDefinition. O v35 tirou o elementTypeIndex; o dumper usa ele para o
      * tipo base dos enums, que e o tipo do campo value__ (o primeiro de instancia).
      */
-    private fun convertTypeDefinitions(blob: Blob, found: Found, sections: List<Found>): ByteArray {
+    private fun convertTypeDefinitions(blob: Blob, found: Found, sections: List<Found>, p: StandoffProfile): ByteArray {
         val fields = sections[S_FIELDS]
+        val fieldType = p.field("fields", "type")
+        val fieldStride = (fields.bytes / maxOf(1, fields.count)).toInt()
+        val f = p.fields(
+            "typeDefinitions", "name", "namespace", "byval", "declaring", "parent", "genericContainer", "flags",
+            "fieldStart", "methodStart", "eventStart", "propertyStart", "nestedStart", "interfacesStart", "vtableStart",
+            "interfaceOffsetsStart", "methodCount", "propertyCount", "fieldCount", "eventCount", "nestedCount",
+            "vtableCount", "interfacesCount", "interfaceOffsetsCount", "bitfield", "token"
+        )
         return records(blob, found, 88) { r, o ->
-            val bitfield = r.u32(2)
-            val byval = r.u32(22)
-            val fieldStart = r.u32(18).toInt()
-            val fieldCount = r.u16(0)
+            val bitfield = r.u32(f[23])
+            val byval = r.u32(f[2])
+            val fieldStart = r.u32(f[7]).toInt()
+            val fieldCount = r.u16(f[17])
             val isEnum = (bitfield and 2L) != 0L
             val element = if (isEnum && fieldCount > 0 && fieldStart >= 0 && fieldStart < fields.count) {
-                blob.u32(fields.offset + 12L * fieldStart + 8)
+                blob.u32(fields.offset + fieldStride.toLong() * fieldStart + fieldType)
             } else {
                 byval
             }
-            o.i(r.u32(6)); o.i(r.u32(34)); o.i(byval); o.i(r.u32(54)); o.i(r.u32(26)); o.i(element)
-            o.i(r.idx16(44)); o.i(r.u32(58))
-            o.i(r.u32(18)); o.i(r.u32(30)); o.i(r.u32(76)); o.i(r.u32(62)); o.i(r.u32(66)); o.i(r.u32(10))
-            o.i(r.u32(14)); o.i(r.u32(48))
-            o.h(r.u16(42)); o.h(r.u16(40)); o.h(r.u16(0)); o.h(r.u16(70)); o.h(r.u16(52)); o.h(r.u16(46))
-            o.h(r.u16(38)); o.h(r.u16(80))
-            o.i(bitfield); o.i(r.u32(72))
+            o.i(r.u32(f[0])); o.i(r.u32(f[1])); o.i(byval); o.i(r.u32(f[3])); o.i(r.u32(f[4])); o.i(element)
+            o.i(r.idx16(f[5])); o.i(r.u32(f[6]))
+            for (k in 7..14) o.i(r.u32(f[k]))
+            for (k in 15..22) o.h(r.u16(f[k]))
+            o.i(bitfield); o.i(r.u32(f[24]))
         }
     }
+
+    private fun threeInts(blob: Blob, found: Found, f: IntArray): ByteArray =
+        records(blob, found, 12) { r, o -> o.i(r.u32(f[0])); o.i(r.u32(f[1])); o.i(r.u32(f[2])) }
+
+    private fun StandoffProfile.fields(struct: String, vararg names: String): IntArray =
+        IntArray(names.size) { field(struct, names[it]) }
 
     /**
      * Confere o layout antes de converter: os tokens tem a tabela certa no byte
      * alto, os nomes apontam para inicio de string e as somas das contagens nos
      * tipos batem com o tamanho das secoes.
      */
-    private fun validate(blob: Blob, s: List<Found>) {
+    private fun validate(blob: Blob, s: List<Found>, p: StandoffProfile) {
+        fun stride(section: Int) = (s[section].bytes / maxOf(1, s[section].count)).toInt()
         val strings = s[S_STRING]
         fun isNameStart(index: Long): Boolean =
             index in 0 until strings.bytes && (index == 0L || blob.u8(strings.offset + index - 1) == 0)
@@ -325,13 +330,13 @@ object StandoffMetadata {
                 }
             }
         }
-        checkTokens(S_METHODS, 32, 24, 0x06, "methods")
-        checkTokens(S_TYPE_DEFS, 82, 72, 0x02, "typeDefinitions")
-        checkTokens(S_FIELDS, 12, 4, 0x04, "fields")
-        checkTokens(S_PARAMETERS, 12, 8, 0x08, "parameters")
-        checkTokens(S_PROPERTIES, 20, 12, 0x17, "properties")
-        if (s[S_EVENTS].count > 0) checkTokens(S_EVENTS, 24, 0, 0x14, "events")
-        checkTokens(S_ASSEMBLIES, 68, 48, 0x20, "assemblies")
+        checkTokens(S_METHODS, stride(S_METHODS), p.field("methods", "token"), 0x06, "methods")
+        checkTokens(S_TYPE_DEFS, stride(S_TYPE_DEFS), p.field("typeDefinitions", "token"), 0x02, "typeDefinitions")
+        checkTokens(S_FIELDS, stride(S_FIELDS), p.field("fields", "token"), 0x04, "fields")
+        checkTokens(S_PARAMETERS, stride(S_PARAMETERS), p.field("parameters", "token"), 0x08, "parameters")
+        checkTokens(S_PROPERTIES, stride(S_PROPERTIES), p.field("properties", "token"), 0x17, "properties")
+        if (s[S_EVENTS].count > 0) checkTokens(S_EVENTS, stride(S_EVENTS), p.field("events", "token"), 0x14, "events")
+        checkTokens(S_ASSEMBLIES, stride(S_ASSEMBLIES), p.field("assemblies", "token"), 0x20, "assemblies")
 
         fun checkNames(section: Int, stride: Int, at: Int, what: String) {
             val found = s[section]
@@ -343,24 +348,28 @@ object StandoffMetadata {
             }
             if (bad > samples / 50) throw LayoutMismatch("$what: $bad de $samples nomes invalidos; o embaralhamento mudou")
         }
-        checkNames(S_METHODS, 32, 18, "methods")
-        checkNames(S_TYPE_DEFS, 82, 6, "typeDefinitions")
-        checkNames(S_FIELDS, 12, 0, "fields")
-        checkNames(S_IMAGES, 36, 0, "images")
-        checkNames(S_PROPERTIES, 20, 4, "properties")
-        checkNames(S_PARAMETERS, 12, 0, "parameters")
-        if (s[S_EVENTS].count > 0) checkNames(S_EVENTS, 24, 16, "events")
+        checkNames(S_METHODS, stride(S_METHODS), p.field("methods", "name"), "methods")
+        checkNames(S_TYPE_DEFS, stride(S_TYPE_DEFS), p.field("typeDefinitions", "name"), "typeDefinitions")
+        checkNames(S_FIELDS, stride(S_FIELDS), p.field("fields", "name"), "fields")
+        checkNames(S_IMAGES, stride(S_IMAGES), p.field("images", "name"), "images")
+        checkNames(S_PROPERTIES, stride(S_PROPERTIES), p.field("properties", "name"), "properties")
+        checkNames(S_PARAMETERS, stride(S_PARAMETERS), p.field("parameters", "name"), "parameters")
+        if (s[S_EVENTS].count > 0) checkNames(S_EVENTS, stride(S_EVENTS), p.field("events", "name"), "events")
 
         // Soma das contagens por tipo = tamanho da secao.
         val types = s[S_TYPE_DEFS]
         var methods = 0L
         var fields = 0L
         var properties = 0L
+        val typeStride = stride(S_TYPE_DEFS).toLong()
+        val methodCount = p.field("typeDefinitions", "methodCount")
+        val fieldCount = p.field("typeDefinitions", "fieldCount")
+        val propertyCount = p.field("typeDefinitions", "propertyCount")
         for (i in 0 until types.count) {
-            val row = types.offset + 82L * i
-            methods += blob.u16(row + 42)
-            fields += blob.u16(row + 0)
-            properties += blob.u16(row + 40)
+            val row = types.offset + typeStride * i
+            methods += blob.u16(row + methodCount)
+            fields += blob.u16(row + fieldCount)
+            properties += blob.u16(row + propertyCount)
         }
         if (methods != s[S_METHODS].count.toLong()) throw LayoutMismatch("soma de method_count $methods != ${s[S_METHODS].count}")
         if (fields != s[S_FIELDS].count.toLong()) throw LayoutMismatch("soma de field_count $fields != ${s[S_FIELDS].count}")

@@ -35,6 +35,15 @@ data class Il2CppTarget(
      * libunity.so ([libraryPath]). O Standoff 2 faz isso, com o metadata embaralhado.
      */
     val il2cppMerged: Boolean = false,
+    /** Escolhido a mao pelo usuario (arquivos, nao um app instalado). */
+    val manual: Boolean = false,
+    /** Lib dumpada da memoria: o endereco base em que ela estava carregada; 0 = arquivo normal. */
+    val dumpBase: Long = 0L,
+    /** Enderecos das registrations informados pelo usuario; 0 = procurar. */
+    val codeRegistration: Long = 0L,
+    val metadataRegistration: Long = 0L,
+    /** [ENGINE_IL2CPP] ou [ENGINE_UNREAL]. */
+    val engine: String = ENGINE_IL2CPP,
     // So para mostrar na tela.
     val versionCode: Long = 0L,
     val targetSdk: Int = 0,
@@ -46,6 +55,11 @@ data class Il2CppTarget(
     /** Versao lida do cabecalho do metadata solto; 0 se nao deu para ler. */
     val metadataVersion: Int = 0
 )
+
+const val ENGINE_IL2CPP = "il2cpp"
+const val ENGINE_UNREAL = "unreal"
+
+val Il2CppTarget.isUnreal: Boolean get() = engine == ENGINE_UNREAL
 
 object ApkSource {
 
@@ -91,7 +105,8 @@ object ApkSource {
         val loose = findMetadata(apks)
         // Ultimo caso: so o libunity.so, com o IL2CPP linkado dentro dele.
         val merged = if (loose == null) findMergedUnity(info, apks) else null
-        val metadata = loose ?: merged?.let { it.containerOrPath() } ?: findEmbeddedHost(info, apks) ?: return null
+        val metadata = loose ?: merged?.let { it.containerOrPath() } ?: findEmbeddedHost(info, apks)
+            ?: return inspectUnreal(pm, info, apks)
         val library = merged ?: findLibrary(info, apks) ?: return null
 
         val packageInfo = runCatching { pm.getPackageInfo(info.packageName, 0) }.getOrNull()
@@ -270,6 +285,62 @@ object ApkSource {
     }
 
     /**
+     * Jogo Unreal Engine: libUE4.so (ou libUnreal.so). O dump e o SDK estatico
+     * lido das tabelas de reflexao da lib.
+     */
+    private fun inspectUnreal(pm: PackageManager, info: ApplicationInfo, apks: List<String>): Il2CppTarget? {
+        val library = findUnrealLibrary(info, apks) ?: return null
+        val packageInfo = runCatching { pm.getPackageInfo(info.packageName, 0) }.getOrNull()
+        val versionCode = when {
+            packageInfo == null -> 0L
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> packageInfo.longVersionCode
+            else -> @Suppress("DEPRECATION") packageInfo.versionCode.toLong()
+        }
+        val (host, entry) = library.containerOrPath()
+        return Il2CppTarget(
+            packageName = info.packageName,
+            label = pm.getApplicationLabel(info).toString(),
+            versionName = packageInfo?.versionName.orEmpty(),
+            abi = library.abi,
+            libraryPath = library.path,
+            librarySource = library.source,
+            libraryName = library.name,
+            libraryReason = library.reason,
+            librarySize = library.size.takeIf { it > 0L } ?: entrySize(library.source, library.path),
+            metadataSource = host,
+            metadataEntry = entry,
+            apks = apks,
+            versionCode = versionCode,
+            targetSdk = info.targetSdkVersion,
+            lastUpdate = packageInfo?.lastUpdateTime ?: 0L,
+            apkBytes = apks.sumOf { File(it).length() },
+            engine = ENGINE_UNREAL
+        )
+    }
+
+    private val UNREAL_NAMES = listOf("libUE4.so", "libUnreal.so", "libUE5.so")
+
+    private fun findUnrealLibrary(info: ApplicationInfo, apks: List<String>): LibraryLocation? {
+        val dir = info.nativeLibraryDir?.let { File(it) }
+        if (dir != null) {
+            for (name in UNREAL_NAMES) {
+                val file = File(dir, name)
+                if (file.canRead() && file.length() > 0) {
+                    return LibraryLocation(dir.name, file.absolutePath, "", name, "Unreal Engine ($name)", file.length())
+                }
+            }
+        }
+        for (abi in abiOrder) {
+            for (name in UNREAL_NAMES) {
+                val entry = "lib/$abi/$name"
+                val apk = apks.firstOrNull { hasEntry(it, entry) } ?: continue
+                return LibraryLocation(abi, entry, apk, name, "Unreal Engine ($name)", 0L)
+            }
+        }
+        return null
+    }
+
+    /**
      * Um libunity.so sem libil2cpp.so e sem Mono do lado: o IL2CPP foi linkado
      * dentro dele (Standoff 2). O metadata e procurado la dentro na hora do dump.
      */
@@ -371,6 +442,8 @@ object ApkSource {
      * game update never reuses a stale copy.
      */
     fun openLibrary(target: Il2CppTarget, cacheDir: File, onLog: (String) -> Unit): ByteSource {
+        // Arquivo escolhido pelo usuario ja e nosso (filesDir): mapeia direto, sem copiar de novo.
+        if (target.manual) return mapPrivate(File(target.libraryPath), onLog)
         val family = "${target.packageName}-lib-"
         val staged = if (target.librarySource.isEmpty()) {
             val origin = File(target.libraryPath)
@@ -390,6 +463,7 @@ object ApkSource {
     /** Opens the metadata the same way; it always has to come out of the APK. */
     fun openMetadata(target: Il2CppTarget, cacheDir: File, onLog: (String) -> Unit): ByteSource {
         if (target.metadataEmbedded) return openEmbeddedMetadata(target, cacheDir, onLog)
+        if (target.manual) return mapPrivate(File(target.metadataSource), onLog)
         val family = "${target.packageName}-meta-"
         val name = family + stamp(File(target.metadataSource)) + "-" + METADATA_NAME
         val staged = stage(cacheDir, family, name, onLog) { destination ->

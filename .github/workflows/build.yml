@@ -13,6 +13,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Escrita so para publicar a release quando o push e de uma tag v*.
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/checkout@v4
@@ -45,7 +48,13 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --console=plain
+        run: |
+          # Numa tag v1.2.3 a versao do APK sai da tag; o versionCode cresce a cada build.
+          extra=""
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            extra="-PappVersionName=${GITHUB_REF_NAME#v} -PappVersionCode=$((1000 + GITHUB_RUN_NUMBER))"
+          fi
+          ./gradlew :app:assembleRelease --console=plain $extra
 
       # A impressao digital tem que ser a mesma em todo build assinado com a chave fixa.
       - name: Conferir a assinatura
@@ -60,6 +69,19 @@ jobs:
           name: il2cppdumper
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Publicar release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/*.apk "dist/il2cppdumper-${GITHUB_REF_NAME}.apk"
+
+      - name: Release no GitHub
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          generate_release_notes: true
 
       - name: Enviar relatorio dos testes
         if: failure()

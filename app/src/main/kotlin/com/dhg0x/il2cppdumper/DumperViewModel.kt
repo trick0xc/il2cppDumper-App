@@ -1,6 +1,7 @@
 package com.dhg0x.il2cppdumper
 
 import android.app.Application
+import android.net.Uri
 import android.util.Log
 import com.dhg0x.il2cpp.arm64.AnalyzerOpenResult
 import com.dhg0x.il2cpp.arm64.CodeSite
@@ -17,6 +18,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import com.dhg0x.il2cpp.index.DumpIndex
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,7 +49,11 @@ data class DumperState(
     /** Ha uma sessao carregada pronta para analisar. */
     val sessionReady: Boolean = false,
     /** O ultimo dump terminou sem erro. */
-    val succeeded: Boolean = false
+    val succeeded: Boolean = false,
+    /** Progresso de compartilhar/salvar o resultado; vazio quando parado. */
+    val exporting: String = "",
+    /** Zip pronto para a tela abrir o compartilhamento; consumido com [DumperViewModel.shareHandled]. */
+    val shareReady: String = ""
 )
 
 /** Uma listagem aberta na tela de analise. */
@@ -70,6 +76,41 @@ data class AssetsState(
     val log: List<String> = emptyList(),
     val outputDir: String = "",
     val listed: Boolean = false
+)
+
+/** Tela de explorar o ultimo dump (indice). */
+data class ViewerState(
+    val open: Boolean = false,
+    val busy: Boolean = false,
+    val status: String = "",
+    val query: String = "",
+    val results: List<DumpIndex.Entry> = emptyList(),
+    /** Tipo aberto (lista de membros) ou null. */
+    val owner: String? = null,
+    val members: List<DumpIndex.Entry> = emptyList(),
+    /** Linhas do diff.txt quando aberto. */
+    val diff: List<String>? = null,
+    val hasDiff: Boolean = false
+)
+
+/** Tela de arquivos escolhidos a mao. */
+data class ManualState(
+    val open: Boolean = false,
+    /** Texto do que esta sendo copiado; vazio quando parado. */
+    val busy: String = "",
+    val library: PickedFile? = null,
+    val libraryAbi: String = "",
+    /** "4.22" quando a lib escolhida e Unreal Engine; vazio para IL2CPP. */
+    val unrealVersion: String = "",
+    val metadata: PickedFile? = null,
+    val metadataVersion: Int = 0,
+    val dumped: Boolean = false,
+    val dumpBase: String = "",
+    val codeRegistration: String = "",
+    val metadataRegistration: String = "",
+    /** Perfil do Standoff importado, se houver. */
+    val profile: PickedFile? = null,
+    val error: String = ""
 )
 
 data class AnalysisState(
@@ -114,6 +155,14 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
 
     private var scannedOnce = false
 
+    private val _viewer = MutableStateFlow(ViewerState())
+    val viewer: StateFlow<ViewerState> = _viewer.asStateFlow()
+    private var viewerJob: Job? = null
+
+    private val _manual = MutableStateFlow(ManualState())
+    val manual: StateFlow<ManualState> = _manual.asStateFlow()
+    private var manualJob: Job? = null
+
     /** Varre so na primeira vez: girar a tela nao deve reler todos os APKs. */
     fun scanIfNeeded() {
         if (!scannedOnce) scan()
@@ -136,6 +185,255 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun select(target: Il2CppTarget) = _state.update { it.copy(selected = target) }
+
+    // ---- Explorar o dump ----
+
+    private fun viewerFiles(): Pair<File, File>? {
+        val target = _state.value.selected ?: return null
+        val dir = outputDirFor(target)
+        return File(dir, DumpPipeline.INDEX_NAME) to File(dir, DumpPipeline.DIFF_NAME)
+    }
+
+    fun openViewer() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (index, diff) = viewerFiles() ?: return@launch
+            _viewer.value = ViewerState(
+                open = true,
+                hasDiff = diff.isFile,
+                status = if (index.isFile) "Indice de ${formatBytes(index.length())}. Busque por nome." else "Ainda nao ha dump deste jogo com indice; rode o dump primeiro."
+            )
+        }
+    }
+
+    fun closeViewer() {
+        viewerJob?.cancel()
+        _viewer.value = ViewerState()
+    }
+
+    fun searchIndex(query: String) {
+        viewerJob?.cancel()
+        _viewer.update { it.copy(query = query, busy = true) }
+        viewerJob = viewModelScope.launch(Dispatchers.IO) {
+            val (index, _) = viewerFiles() ?: return@launch
+            if (!index.isFile) { _viewer.update { it.copy(busy = false) }; return@launch }
+            val context = coroutineContext
+            val found = runCatching { DumpIndex.search(index, query) { context.ensureActive() } }.getOrDefault(emptyList())
+            _viewer.update {
+                it.copy(busy = false, results = found, status = "${found.size} resultados para \"$query\"" + if (found.size >= 500) " (primeiros 500)" else "")
+            }
+        }
+    }
+
+    fun openViewerType(owner: String) {
+        viewerJob?.cancel()
+        _viewer.update { it.copy(busy = true) }
+        viewerJob = viewModelScope.launch(Dispatchers.IO) {
+            val (index, _) = viewerFiles() ?: return@launch
+            val members = runCatching { DumpIndex.members(index, owner) }.getOrDefault(emptyList())
+            _viewer.update { it.copy(busy = false, owner = owner, members = members, status = "${members.size - 1} membros") }
+        }
+    }
+
+    fun openViewerDiff() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (_, diff) = viewerFiles() ?: return@launch
+            if (!diff.isFile) return@launch
+            // Um diff enorme (troca de versao grande) fica legivel pelos primeiros milhares.
+            val lines = diff.bufferedReader().useLines { it.take(5000).toList() }
+            _viewer.update { it.copy(diff = lines, status = lines.getOrNull(1)?.removePrefix("// ").orEmpty()) }
+        }
+    }
+
+    fun viewerBack() = _viewer.update { it.copy(owner = null, members = emptyList(), diff = null) }
+
+    // ---- Compartilhar / salvar o resultado ----
+
+    private var exportJob: Job? = null
+
+    /** Compacta a pasta de saida no cache e avisa a tela para abrir o compartilhamento. */
+    fun shareOutput() {
+        val target = _state.value.selected ?: return
+        if (exportJob?.isActive == true) return
+        exportJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val dir = outputDirFor(target)
+                val shareDir = File(getApplication<Application>().cacheDir, "share").apply {
+                    listFiles()?.forEach { it.delete() }
+                    mkdirs()
+                }
+                val zip = File(shareDir, OutputExport.suggestedName(target))
+                zip.outputStream().use { out ->
+                    OutputExport.zip(dir, out) { p -> _state.update { it.copy(exporting = "Compactando $p%") } }
+                }
+                _state.update { it.copy(exporting = "", shareReady = zip.absolutePath) }
+            } catch (error: Throwable) {
+                Log.e(TAG, "compartilhar falhou", error)
+                _state.update { it.copy(exporting = "") }
+                appendLog("nao deu para compactar: ${error.message ?: error}")
+            }
+        }
+    }
+
+    fun shareHandled() = _state.update { it.copy(shareReady = "") }
+
+    /** Grava o zip direto no arquivo que o usuario escolheu (Downloads, Drive...). */
+    fun saveOutputTo(uri: Uri) {
+        val target = _state.value.selected ?: return
+        if (exportJob?.isActive == true) return
+        exportJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val app = getApplication<Application>()
+                val out = app.contentResolver.openOutputStream(uri) ?: throw IllegalStateException("destino nao abriu")
+                out.use { stream ->
+                    OutputExport.zip(outputDirFor(target), stream) { p -> _state.update { it.copy(exporting = "Salvando $p%") } }
+                }
+                _state.update { it.copy(exporting = "") }
+                appendLog("zip salvo")
+            } catch (error: Throwable) {
+                Log.e(TAG, "salvar falhou", error)
+                _state.update { it.copy(exporting = "") }
+                appendLog("nao deu para salvar: ${error.message ?: error}")
+            }
+        }
+    }
+
+    fun suggestedZipName(): String = _state.value.selected?.let(OutputExport::suggestedName) ?: "dump.zip"
+
+    // ---- Arquivos escolhidos a mao ----
+
+    /** Abre a tela; o que foi escolhido da ultima vez continua la. */
+    fun openManual() {
+        val app = getApplication<Application>()
+        val library = ManualFiles.current(app, ManualFiles.LIBRARY)
+        val metadata = ManualFiles.current(app, ManualFiles.METADATA)
+        _manual.update {
+            it.copy(
+                open = true,
+                error = "",
+                library = library,
+                libraryAbi = library?.let { file -> ManualFiles.elfAbi(file.path) }.orEmpty(),
+                unrealVersion = library?.let { file -> ManualFiles.unrealVersion(file.path) }.orEmpty(),
+                metadata = metadata,
+                metadataVersion = metadata?.let { file -> ManualFiles.metadataVersion(file.path) } ?: 0,
+                profile = ManualFiles.current(app, ManualFiles.PROFILE)
+            )
+        }
+    }
+
+    fun closeManual() = _manual.update { it.copy(open = false) }
+
+    fun importLibrary(uri: Uri) = importManual(uri, ManualFiles.LIBRARY)
+
+    fun importMetadata(uri: Uri) = importManual(uri, ManualFiles.METADATA)
+
+    /** Perfil de layout do Standoff (JSON), para quando o jogo reembaralhar. */
+    fun importProfile(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            try {
+                val picked = ManualFiles.import(app, uri, ManualFiles.PROFILE) { }
+                com.dhg0x.il2cpp.standoff.StandoffProfile.fromJson(File(picked.path).readText())
+                _manual.update { it.copy(profile = picked, error = "") }
+            } catch (error: Throwable) {
+                ManualFiles.clear(app, ManualFiles.PROFILE)
+                _manual.update { it.copy(profile = null, error = "perfil invalido: ${error.message ?: error}") }
+            }
+        }
+    }
+
+    fun clearProfile() {
+        ManualFiles.clear(getApplication(), ManualFiles.PROFILE)
+        _manual.update { it.copy(profile = null) }
+    }
+
+    private fun importManual(uri: Uri, kind: String) {
+        if (manualJob?.isActive == true) return
+        _manual.update { it.copy(busy = "Copiando...", error = "") }
+        manualJob = viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            try {
+                val picked = ManualFiles.import(app, uri, kind) { percent ->
+                    _manual.update { it.copy(busy = if (percent >= 0) "Copiando $percent%" else "Copiando...") }
+                }
+                if (kind == ManualFiles.LIBRARY) {
+                    val abi = ManualFiles.elfAbi(picked.path)
+                    if (abi == null) {
+                        ManualFiles.clear(app, kind)
+                        _manual.update { it.copy(busy = "", library = null, error = "${picked.name} nao e um ELF (.so)") }
+                        return@launch
+                    }
+                    _manual.update { it.copy(busy = "Verificando a lib...") }
+                    val unreal = ManualFiles.unrealVersion(picked.path).orEmpty()
+                    _manual.update { it.copy(busy = "", library = picked, libraryAbi = abi, unrealVersion = unreal) }
+                } else {
+                    val version = ManualFiles.metadataVersion(picked.path)
+                    _manual.update {
+                        it.copy(
+                            busy = "", metadata = picked, metadataVersion = version,
+                            error = if (version == 0) "${picked.name}: cabecalho sem o magic do IL2CPP (cifrado?); da para tentar mesmo assim" else ""
+                        )
+                    }
+                }
+            } catch (error: Throwable) {
+                Log.e(TAG, "import falhou", error)
+                _manual.update { it.copy(busy = "", error = error.message ?: error.toString()) }
+            }
+        }
+    }
+
+    fun clearManualMetadata() {
+        ManualFiles.clear(getApplication(), ManualFiles.METADATA)
+        _manual.update { it.copy(metadata = null, metadataVersion = 0, error = "") }
+    }
+
+    fun setManualDumped(dumped: Boolean) = _manual.update { it.copy(dumped = dumped) }
+    fun setManualDumpBase(text: String) = _manual.update { it.copy(dumpBase = text) }
+    fun setManualCodeRegistration(text: String) = _manual.update { it.copy(codeRegistration = text) }
+    fun setManualMetadataRegistration(text: String) = _manual.update { it.copy(metadataRegistration = text) }
+
+    /** Monta o alvo com os arquivos escolhidos e vai para a tela de dump. */
+    fun confirmManual() {
+        val current = _manual.value
+        val library = current.library ?: return
+        try {
+            val base = if (current.dumped) ManualFiles.parseAddress(current.dumpBase, "Base") else 0L
+            if (current.dumped && base == 0L) throw IllegalArgumentException("informe o endereco base em que a lib estava carregada")
+            val code = ManualFiles.parseAddress(current.codeRegistration, "CodeRegistration")
+            val meta = ManualFiles.parseAddress(current.metadataRegistration, "MetadataRegistration")
+            if ((code == 0L) != (meta == 0L)) throw IllegalArgumentException("informe as duas registrations ou nenhuma")
+            val unreal = current.unrealVersion.isNotEmpty()
+            val metadata = if (unreal) null else current.metadata
+            val id = library.name.substringBeforeLast('.').filter { it.isLetterOrDigit() || it in "._-" }.ifEmpty { "lib" }
+            val target = Il2CppTarget(
+                packageName = "manual.$id",
+                label = library.name,
+                versionName = "",
+                abi = current.libraryAbi,
+                libraryPath = library.path,
+                librarySource = "",
+                libraryName = library.name,
+                libraryReason = "escolhida a mao",
+                librarySize = library.size,
+                metadataSource = metadata?.path ?: library.path,
+                metadataEntry = "",
+                metadataEmbedded = !unreal && metadata == null,
+                // Sem metadata escolhido, ele e procurado dentro da propria lib.
+                il2cppMerged = !unreal && metadata == null,
+                engine = if (unreal) ENGINE_UNREAL else ENGINE_IL2CPP,
+                metadataBytes = metadata?.size ?: 0L,
+                metadataVersion = current.metadataVersion,
+                manual = true,
+                dumpBase = base,
+                codeRegistration = code,
+                metadataRegistration = meta
+            )
+            releaseSession()
+            _manual.update { it.copy(open = false, error = "") }
+            _state.update { it.copy(selected = target, log = emptyList(), stage = "") }
+        } catch (error: IllegalArgumentException) {
+            _manual.update { it.copy(error = error.message.orEmpty()) }
+        }
+    }
 
     fun clearSelection() = _state.update { it.copy(selected = null) }
 
@@ -186,7 +484,15 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         job = viewModelScope.launch {
             val output = withContext(Dispatchers.IO) { outputDirFor(target) }
             _state.update { it.copy(outputDir = output.absolutePath) }
-            val worker = DumpClient(getApplication(), object : DumpClient.Listener {
+            val worker = newWorkerClient(output)
+            client = worker
+            worker.start(target, output, outputs)
+        }
+    }
+
+    /** Cliente do processo ":dump" que atualiza a tela com o que ele manda. */
+    private fun newWorkerClient(output: File): DumpClient =
+        DumpClient(getApplication(), object : DumpClient.Listener {
                 override fun onStage(stage: String) = _state.update { it.copy(stage = stage) }
 
                 override fun onLog(line: String) = appendLog(line)
@@ -213,8 +519,18 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                     ended("Processo do dump morreu", succeeded = false)
                 }
             })
+
+    init {
+        // O app pode ter sido fechado com um dump rodando no outro processo: religa.
+        viewModelScope.launch {
+            val running = withContext(Dispatchers.IO) { DumpService.runningTarget(getApplication()) } ?: return@launch
+            val (target, output) = running
+            _state.update {
+                it.copy(selected = target, running = true, stage = "Reconectando ao dump em andamento", outputDir = output.absolutePath)
+            }
+            val worker = newWorkerClient(output)
             client = worker
-            worker.start(target, output, outputs)
+            worker.attach()
         }
     }
 
@@ -238,6 +554,8 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                         dummyDllAttributes = readDummyDllAttributes(),
                         checkCancelled = { context.ensureActive() },
                         outputs = outputs,
+                        historyDir = DumpPipeline.historyDirFor(getApplication<Application>().filesDir, target),
+                        standoffProfile = ManualFiles.current(getApplication(), ManualFiles.PROFILE)?.let { File(it.path) },
                         onStage = { stage ->
                             Log.i(TAG, "stage: $stage")
                             _state.update { it.copy(stage = stage) }
@@ -281,6 +599,8 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     /** Abre a tela e lista os arquivos Unity dos APKs do alvo selecionado. */
     fun openAssets() {
         val target = _state.value.selected ?: return
+        // Os assets saem dos APKs; com arquivos soltos nao ha de onde.
+        if (target.manual || target.isUnreal) return
         if (assetsJob?.isActive == true) return
         closeExtractor()
         _assets.value = AssetsState(open = true, busy = true, stage = "Listando os assets", exportable = UnityAssetExtractor.EXPORTABLE_CLASSES)
@@ -394,6 +714,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openAnalysis() {
         val target = _state.value.selected ?: return
+        if (target.isUnreal) return
         if (_state.value.running) return
         if (session != null && session?.target?.packageName != target.packageName) releaseSession()
         _analysis.value = AnalysisState(open = true, busy = analyzer == null, status = "Preparando a analise")

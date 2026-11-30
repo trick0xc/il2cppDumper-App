@@ -12,7 +12,7 @@ import java.io.OutputStreamWriter
 
 internal object Exporters {
 
-    val EXPORTABLE = setOf("TextAsset", "Texture2D", "Sprite", "AudioClip", "MonoBehaviour")
+    val EXPORTABLE = setOf("TextAsset", "Texture2D", "Sprite", "AudioClip", "MonoBehaviour", "Mesh")
 
     /** Biggest texture (pixels) decoded whole in memory to crop sprites from. */
     private const val SPRITE_TEXTURE_PIXELS = 4096 * 4096
@@ -24,6 +24,7 @@ internal object Exporters {
             ClassIds.AUDIO_CLIP -> audio(ctx, file, sf, obj)
             ClassIds.MONO_BEHAVIOUR -> monoBehaviour(ctx, sf, obj, asset)
             ClassIds.SPRITE -> sprite(ctx, file, sf, obj)
+            ClassIds.MESH -> mesh(ctx, file, sf, obj)
             else -> ExportResult(null, null, manifestOnly = true)
         }
 
@@ -105,6 +106,32 @@ internal object Exporters {
             TextureDecoder.toPng(t.format, t.width, t.height, t.data.data, t.data.offset, t.data.length, out)
         }
         return ExportResult(ctx.relative(f), null, notes = result.notes)
+    }
+
+    // ------------------------------------------------------------- Mesh
+
+    private fun mesh(ctx: ExportContext, file: InventoryFile, sf: SerializedFile, obj: ObjectInfo): ExportResult {
+        val m = ObjectReading.read(sf, obj, null)
+        @Suppress("UNCHECKED_CAST")
+        val vertexData = m["m_VertexData"] as? Map<String, Any?>
+        var bytes = when (val raw = vertexData?.get("m_DataSize")) {
+            is ByteArray -> raw
+            is BlobRef -> raw.load()
+            else -> ByteArray(0)
+        }
+        @Suppress("UNCHECKED_CAST")
+        val stream = m["m_StreamData"] as? Map<String, Any?>
+        val path = stream?.get("path") as? String
+        if (bytes.isEmpty() && !path.isNullOrEmpty()) {
+            bytes = ctx.resource(file, path, (stream["offset"] as Number).toLong(), (stream["size"] as Number).toLong()).load()
+        }
+        val name = m["m_Name"] as? String ?: ""
+        val f = ctx.target("Mesh", name, ".obj", obj.pathId)
+        val triangles = writeFile(ctx, f) { out ->
+            val writer = java.io.OutputStreamWriter(out, Charsets.UTF_8)
+            MeshObj.write(m, bytes, sf.unityVersion.atLeast(2019), writer).also { writer.flush() }
+        }
+        return ExportResult(ctx.relative(f), null, notes = listOf("$triangles triangulos"))
     }
 
     // ------------------------------------------------------------- Sprite

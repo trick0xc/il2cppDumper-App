@@ -71,11 +71,14 @@ class DumpService : Service() {
             return START_NOT_STICKY
         }
         val outputDir = File(intent.getStringExtra(EXTRA_OUTPUT_DIR) ?: return START_NOT_STICKY)
+        // Marcador para a tela se religar se o app for fechado no meio do dump.
+        runCatching { marker(this).writeText(intent.toUri(Intent.URI_INTENT_SCHEME)) }
         val outputs = DumpOutputs(
             dumpCs = intent.getBooleanExtra(EXTRA_DUMP_CS, true),
             script = intent.getBooleanExtra(EXTRA_SCRIPT, true),
             header = intent.getBooleanExtra(EXTRA_HEADER, true),
-            dummyDll = intent.getBooleanExtra(EXTRA_DUMMY_DLL, true)
+            dummyDll = intent.getBooleanExtra(EXTRA_DUMMY_DLL, true),
+            lowMemory = intent.getBooleanExtra(EXTRA_LOW_MEMORY, false)
         )
         worker = thread(name = "dump", isDaemon = false) { work(target, outputDir, outputs) }
         return START_NOT_STICKY
@@ -101,6 +104,8 @@ class DumpService : Service() {
                 dummyDllAttributes = readDummyDllAttributes(),
                 checkCancelled = { if (cancelled) throw CancellationException("cancelado pelo usuario") },
                 outputs = outputs,
+                historyDir = DumpPipeline.historyDirFor(filesDir, target),
+                standoffProfile = ManualFiles.current(this, ManualFiles.PROFILE)?.let { File(it.path) },
                 onStage = { name ->
                     Log.i(TAG, "stage: $name")
                     file?.println("== $name")
@@ -165,6 +170,7 @@ class DumpService : Service() {
             putString(KEY_OUTPUT_DIR, outputDir)
         }
         finished = result
+        runCatching { marker(this).delete() }
         broadcast(MSG_FINISHED) { putAll(result) }
         stopForeground(STOP_FOREGROUND_REMOVE)
         notifyDone(status, message)
@@ -280,6 +286,7 @@ class DumpService : Service() {
         private const val EXTRA_SCRIPT = "script"
         private const val EXTRA_HEADER = "header"
         private const val EXTRA_DUMMY_DLL = "dummyDll"
+        private const val EXTRA_LOW_MEMORY = "lowMemory"
 
         fun startIntent(context: Context, target: Il2CppTarget, outputDir: File, outputs: DumpOutputs): Intent =
             Intent(context, DumpService::class.java).apply {
@@ -297,12 +304,41 @@ class DumpService : Service() {
                 putStringArrayListExtra("t.apks", ArrayList(target.apks))
                 putExtra("t.metadataEmbedded", target.metadataEmbedded)
                 putExtra("t.il2cppMerged", target.il2cppMerged)
+                putExtra("t.manual", target.manual)
+                putExtra("t.engine", target.engine)
+                putExtra("t.dumpBase", target.dumpBase)
+                putExtra("t.codeRegistration", target.codeRegistration)
+                putExtra("t.metadataRegistration", target.metadataRegistration)
                 putExtra(EXTRA_OUTPUT_DIR, outputDir.absolutePath)
                 putExtra(EXTRA_DUMP_CS, outputs.dumpCs)
                 putExtra(EXTRA_SCRIPT, outputs.script)
                 putExtra(EXTRA_HEADER, outputs.header)
                 putExtra(EXTRA_DUMMY_DLL, outputs.dummyDll)
+                putExtra(EXTRA_LOW_MEMORY, outputs.lowMemory)
             }
+
+        private fun marker(context: Context) = File(context.filesDir, "dump-em-andamento.uri")
+
+        /**
+         * O alvo do dump que esta rodando agora no processo ":dump", se houver. O
+         * marcador sozinho nao basta (o processo pode ter morrido): o servico tem
+         * que estar de pe.
+         */
+        fun runningTarget(context: Context): Pair<Il2CppTarget, File>? {
+            val file = marker(context)
+            if (!file.isFile) return null
+            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            @Suppress("DEPRECATION")
+            val alive = manager.getRunningServices(Int.MAX_VALUE).any { it.service.className == DumpService::class.java.name }
+            if (!alive) {
+                file.delete()
+                return null
+            }
+            val intent = runCatching { Intent.parseUri(file.readText(), Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return null
+            val target = readTarget(intent) ?: return null
+            val output = File(intent.getStringExtra(EXTRA_OUTPUT_DIR) ?: return null)
+            return target to output
+        }
 
         private fun readTarget(intent: Intent): Il2CppTarget? {
             fun s(key: String) = intent.getStringExtra("t.$key")
@@ -320,7 +356,12 @@ class DumpService : Service() {
                 metadataEntry = s("metadataEntry").orEmpty(),
                 apks = intent.getStringArrayListExtra("t.apks").orEmpty(),
                 metadataEmbedded = intent.getBooleanExtra("t.metadataEmbedded", false),
-                il2cppMerged = intent.getBooleanExtra("t.il2cppMerged", false)
+                il2cppMerged = intent.getBooleanExtra("t.il2cppMerged", false),
+                manual = intent.getBooleanExtra("t.manual", false),
+                engine = intent.getStringExtra("t.engine") ?: ENGINE_IL2CPP,
+                dumpBase = intent.getLongExtra("t.dumpBase", 0L),
+                codeRegistration = intent.getLongExtra("t.codeRegistration", 0L),
+                metadataRegistration = intent.getLongExtra("t.metadataRegistration", 0L)
             )
         }
 

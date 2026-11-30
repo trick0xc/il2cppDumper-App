@@ -20,8 +20,9 @@ android {
         applicationId = "com.dhg0x.il2cppdumper"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "4.0"
+        // O workflow de release passa a versao da tag; local fica a padrao.
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 4
+        versionName = (project.findProperty("appVersionName") as String?) ?: "4.0"
     }
 
     signingConfigs {

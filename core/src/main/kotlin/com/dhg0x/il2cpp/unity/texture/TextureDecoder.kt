@@ -96,7 +96,7 @@ object TextureFormat {
         RGBAHalf, RGFloat, RGBA64 -> intArrayOf(1, 1, 8)
         RGBAFloat, ARGBFloat -> intArrayOf(1, 1, 16)
         DXT1, BC4, ETC_RGB4, ETC2_RGB, ETC2_RGBA1, EAC_R, EAC_R_SIGNED -> intArrayOf(4, 4, 8)
-        DXT3, DXT5, BC5, ETC2_RGBA8, EAC_RG, EAC_RG_SIGNED -> intArrayOf(4, 4, 16)
+        DXT3, DXT5, BC5, BC7, ETC2_RGBA8, EAC_RG, EAC_RG_SIGNED -> intArrayOf(4, 4, 16)
         in ASTC_RGB_4x4..ASTC_RGB_12x12 -> astcSizes[format - ASTC_RGB_4x4].let { intArrayOf(it, it, 16) }
         in ASTC_RGBA_4x4..ASTC_RGBA_12x12 -> astcSizes[format - ASTC_RGBA_4x4].let { intArrayOf(it, it, 16) }
         else -> null
@@ -222,6 +222,7 @@ object TextureDecoder {
                     d.bc3AlphaBlock(src, o, block, 2)
                     d.bc3AlphaBlock(src, o + 8, block, 1)
                 }
+                TextureFormat.BC7 -> Bc7Decoder.block(src, o, block)
                 TextureFormat.ETC_RGB4 -> d.etc1Block(src, o, block)
                 TextureFormat.ETC2_RGB -> d.etc2Block(src, o, block)
                 TextureFormat.ETC2_RGBA1 -> d.etc2Block(src, o, block, punchThrough = true)

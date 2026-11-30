@@ -3,10 +3,19 @@ package com.dhg0x.il2cppdumper
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.content.Intent
 import android.os.Bundle
+import androidx.core.content.FileProvider
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -58,6 +67,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -85,10 +95,21 @@ class MainActivity : ComponentActivity() {
             registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
                 .launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        val appearance = AppearanceSettings(applicationContext)
         setContent {
-            DumperTheme {
+            val dark = isDarkTheme(appearance.mode)
+            // Barras do sistema transparentes, com icones claros ou escuros conforme o tema.
+            DisposableEffect(dark) {
+                val transparent = android.graphics.Color.TRANSPARENT
+                enableEdgeToEdge(
+                    statusBarStyle = if (dark) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, transparent),
+                    navigationBarStyle = if (dark) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, transparent)
+                )
+                onDispose { }
+            }
+            DumperTheme(appearance.accent, appearance.mode) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    DumperScreen()
+                    DumperScreen(appearance = appearance)
                 }
             }
         }
@@ -97,12 +118,43 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DumperScreen(model: DumperViewModel = viewModel()) {
+fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
     val analysis by model.analysis.collectAsStateWithLifecycle()
     val assets by model.assets.collectAsStateWithLifecycle()
+    val manual by model.manual.collectAsStateWithLifecycle()
+    val viewer by model.viewer.collectAsStateWithLifecycle()
+    val pickLibrary = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(model::importLibrary)
+    }
+    val pickMetadata = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(model::importMetadata)
+    }
+    val pickProfile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(model::importProfile)
+    }
 
     LaunchedEffect(Unit) { model.scanIfNeeded() }
+
+    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        uri?.let(model::saveOutputTo)
+    }
+    // Zip pronto: abre o compartilhamento do Android.
+    val context = LocalContext.current
+    LaunchedEffect(state.shareReady) {
+        val path = state.shareReady
+        if (path.isEmpty()) return@LaunchedEffect
+        model.shareHandled()
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".files", java.io.File(path))
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/zip"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(send, "Compartilhar dump"))
+        }
+    }
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -120,7 +172,7 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
                     selected = tab == 1,
                     onClick = { tab = 1 },
                     icon = { Icon(Icons.Default.Info, contentDescription = null) },
-                    label = { Text("Creditos") }
+                    label = { Text("Info") }
                 )
             }
         }
@@ -132,11 +184,33 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
                 .padding(16.dp)
         ) {
             if (tab == 1) {
-                CreditsScreen()
+                CreditsScreen(appearance)
                 return@Column
             }
             when {
                 state.scanning -> Centered { CircularProgressIndicator() }
+                viewer.open -> ViewerScreen(
+                    state = viewer,
+                    onSearch = model::searchIndex,
+                    onOpenType = model::openViewerType,
+                    onBackToResults = model::viewerBack,
+                    onOpenDiff = model::openViewerDiff,
+                    onClose = model::closeViewer
+                )
+                manual.open -> ManualScreen(
+                    state = manual,
+                    onPickLibrary = { pickLibrary.launch(arrayOf("*/*")) },
+                    onPickMetadata = { pickMetadata.launch(arrayOf("*/*")) },
+                    onClearMetadata = model::clearManualMetadata,
+                    onDumped = model::setManualDumped,
+                    onDumpBase = model::setManualDumpBase,
+                    onCodeRegistration = model::setManualCodeRegistration,
+                    onMetadataRegistration = model::setManualMetadataRegistration,
+                    onPickProfile = { pickProfile.launch(arrayOf("application/json", "text/*", "*/*")) },
+                    onClearProfile = model::clearProfile,
+                    onContinue = model::confirmManual,
+                    onClose = model::closeManual
+                )
                 assets.open -> AssetsScreen(
                     state = assets,
                     onToggle = model::toggleAssetClass,
@@ -158,7 +232,10 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
                 state.running || state.log.isNotEmpty() ->
                     RunPanel(
                         state, onCancel = model::cancel, onBack = model::reset,
-                        onAnalyze = model::openAnalysis, onAssets = model::openAssets
+                        onAnalyze = model::openAnalysis, onAssets = model::openAssets,
+                        onShare = model::shareOutput,
+                        onExplore = model::openViewer,
+                        onSave = { saveZip.launch(model.suggestedZipName()) }
                     )
                 state.selected != null -> TargetPanel(
                     state = state,
@@ -167,9 +244,10 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
                     onOutputs = model::setOutputs,
                     onSeparate = model::setSeparateProcess,
                     onAnalyze = model::openAnalysis,
-                    onAssets = model::openAssets
+                    onAssets = model::openAssets,
+                    onExplore = model::openViewer
                 )
-                else -> TargetList(state, onPick = model::select, onRescan = model::scan)
+                else -> TargetList(state, onPick = model::select, onRescan = model::scan, onManual = model::openManual)
             }
         }
     }
@@ -186,7 +264,12 @@ private fun Centered(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun TargetList(state: DumperState, onPick: (Il2CppTarget) -> Unit, onRescan: () -> Unit) {
+private fun TargetList(
+    state: DumperState,
+    onPick: (Il2CppTarget) -> Unit,
+    onRescan: () -> Unit,
+    onManual: () -> Unit
+) {
     var query by rememberSaveable { mutableStateOf("") }
     val shown = remember(state.targets, query) {
         val q = query.trim().lowercase()
@@ -205,6 +288,10 @@ private fun TargetList(state: DumperState, onPick: (Il2CppTarget) -> Unit, onRes
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        FilledTonalIconButton(onClick = onManual) {
+            Icon(Icons.Default.FolderOpen, contentDescription = "Dumpar arquivos")
+        }
+        Spacer(Modifier.width(8.dp))
         FilledTonalIconButton(onClick = onRescan) {
             Icon(Icons.Default.Refresh, contentDescription = "Reescanear")
         }
@@ -238,6 +325,8 @@ private fun TargetList(state: DumperState, onPick: (Il2CppTarget) -> Unit, onRes
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = onManual) { Text("Dumpar arquivos") }
         }
         return
     }
@@ -295,7 +384,8 @@ private fun TargetPanel(
     onOutputs: (DumpOutputs) -> Unit,
     onSeparate: (Boolean) -> Unit,
     onAnalyze: () -> Unit,
-    onAssets: () -> Unit
+    onAssets: () -> Unit,
+    onExplore: () -> Unit
 ) {
     val target = state.selected ?: return
     Column(
@@ -320,7 +410,19 @@ private fun TargetPanel(
             }
         }
 
-        SectionCard("App") {
+        if (target.manual) {
+            SectionCard("Arquivos") {
+                InfoRow("Biblioteca", "${target.libraryName}  ${formatBytes(target.librarySize)}")
+                InfoRow("ABI", target.abi.ifEmpty { "?" })
+                InfoRow("Metadata", if (target.il2cppMerged) "procurado dentro da lib" else
+                    (if (target.metadataVersion > 0) "v${target.metadataVersion}  " else "") + formatBytes(target.metadataBytes))
+                if (target.dumpBase != 0L) InfoRow("Dump da memoria", "base 0x${target.dumpBase.toString(16)}")
+                if (target.codeRegistration != 0L) {
+                    InfoRow("CodeRegistration", "0x${target.codeRegistration.toString(16)}")
+                    InfoRow("MetadataRegistration", "0x${target.metadataRegistration.toString(16)}")
+                }
+            }
+        } else SectionCard("App") {
             InfoRow("Versao", target.versionName.ifEmpty { "?" } +
                 if (target.versionCode > 0) "  (${target.versionCode})" else "")
             if (target.targetSdk > 0) InfoRow("Target SDK", target.targetSdk.toString())
@@ -331,7 +433,17 @@ private fun TargetPanel(
             }
         }
 
-        SectionCard("IL2CPP") {
+        if (target.isUnreal) SectionCard("Unreal Engine") {
+            InfoRow("Biblioteca", "${target.libraryName}  ${formatBytes(target.librarySize)}")
+            InfoRow("Origem", target.librarySource.ifEmpty { "extraida no aparelho" }, mono = target.librarySource.isNotEmpty())
+            InfoRow("Caminho", target.libraryPath, mono = true)
+            Text(
+                "O dump le as tabelas de reflexao da lib (UE 4.22 ou mais novo) e gera SDK.h com classes, " +
+                    "structs, enums, offsets e o endereco das funcoes nativas. Nao precisa abrir o jogo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else if (!target.manual) SectionCard("IL2CPP") {
             InfoRow("Biblioteca", "${target.libraryName}  ${formatBytes(target.librarySize)}")
             InfoRow("Por que", target.libraryReason)
             InfoRow("Origem", target.librarySource.ifEmpty { "extraida no aparelho" }, mono = target.librarySource.isNotEmpty())
@@ -350,12 +462,18 @@ private fun TargetPanel(
             }
         }
 
-        SectionCard("Gerar") {
+        if (target.isUnreal) SectionCard("Gerar") {
+            Text("SDK.h", style = MaterialTheme.typography.bodyMedium)
+            Toggle("Processo separado (sem memoria, morre so o dump)", state.separateProcess, onSeparate)
+        } else SectionCard("Gerar") {
             val outputs = state.outputs
             Toggle("dump.cs", outputs.dumpCs) { onOutputs(outputs.copy(dumpCs = it)) }
             Toggle("script.json + stringliteral.json", outputs.script) { onOutputs(outputs.copy(script = it)) }
             Toggle("il2cpp.h", outputs.header) { onOutputs(outputs.copy(header = it)) }
             Toggle("DummyDll", outputs.dummyDll) { onOutputs(outputs.copy(dummyDll = it)) }
+            Toggle("Modo pouca memoria (mais lento, para aparelhos com pouca RAM)", outputs.lowMemory) {
+                onOutputs(outputs.copy(lowMemory = it))
+            }
             Toggle("Processo separado (sem memoria, morre so o dump)", state.separateProcess, onSeparate)
         }
 
@@ -366,26 +484,21 @@ private fun TargetPanel(
             Spacer(Modifier.width(8.dp))
             Text("Dumpar")
         }
+        OutlinedButton(onClick = onExplore, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Search, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("Explorar ultimo dump")
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = onAnalyze, modifier = Modifier.weight(1f)) { Text("Analisar codigo") }
-            OutlinedButton(onClick = onAssets, modifier = Modifier.weight(1f)) { Text("Assets") }
+            if (!target.isUnreal) OutlinedButton(onClick = onAnalyze, modifier = Modifier.weight(1f)) { Text("Analisar codigo") }
+            if (!target.manual && !target.isUnreal) OutlinedButton(onClick = onAssets, modifier = Modifier.weight(1f)) { Text("Assets") }
         }
         Spacer(Modifier.height(8.dp))
     }
 }
 
 @Composable
-private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = null)
-    }
-}
+private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) = ToggleRow(label, checked, onChange)
 
 @Composable
 private fun RunPanel(
@@ -393,7 +506,10 @@ private fun RunPanel(
     onCancel: () -> Unit,
     onBack: () -> Unit,
     onAnalyze: () -> Unit,
-    onAssets: () -> Unit
+    onAssets: () -> Unit,
+    onShare: () -> Unit,
+    onSave: () -> Unit,
+    onExplore: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Text(state.stage, style = MaterialTheme.typography.titleMedium)
@@ -426,10 +542,36 @@ private fun RunPanel(
                 Text(if (state.cancelling) "Cancelando..." else "Cancelar")
             }
         } else {
+            if (state.exporting.isNotEmpty()) {
+                Text(state.exporting, style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+            }
+            if (state.succeeded) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = onShare, enabled = state.exporting.isEmpty(), modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Share, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Compartilhar")
+                    }
+                    OutlinedButton(onClick = onSave, enabled = state.exporting.isEmpty(), modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.SaveAlt, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Salvar .zip")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = onExplore, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Search, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Explorar dump")
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = onBack) { Text("Voltar") }
-                if (state.succeeded) Button(onClick = onAnalyze) { Text("Analisar codigo") }
-                if (state.succeeded) OutlinedButton(onClick = onAssets) { Text("Assets") }
+                if (state.succeeded && state.selected?.isUnreal != true) Button(onClick = onAnalyze) { Text("Analisar codigo") }
+                if (state.succeeded && state.selected?.manual != true && state.selected?.isUnreal != true) OutlinedButton(onClick = onAssets) { Text("Assets") }
             }
         }
     }
