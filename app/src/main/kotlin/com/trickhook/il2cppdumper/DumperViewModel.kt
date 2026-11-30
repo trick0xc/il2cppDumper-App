@@ -17,6 +17,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,10 +39,15 @@ data class DumperState(
     val cancelling: Boolean = false,
     val scanError: String = "",
     val outputs: DumpOutputs = DumpOutputs(),
-    /** Deixa o ELF e o metadata carregados depois do dump, para a analise de codigo. */
-    val keepForAnalysis: Boolean = true,
+    /**
+     * Dumpa no processo ":dump". Se a memoria acabar morre so ele e a tela mostra
+     * o motivo; desligado, o dump roda aqui e um estouro derruba o app.
+     */
+    val separateProcess: Boolean = true,
     /** Ha uma sessao carregada pronta para analisar. */
-    val sessionReady: Boolean = false
+    val sessionReady: Boolean = false,
+    /** O ultimo dump terminou sem erro. */
+    val succeeded: Boolean = false
 )
 
 /** Uma listagem aberta na tela de analise. */
@@ -84,6 +90,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     val state: StateFlow<DumperState> = _state.asStateFlow()
 
     private var job: Job? = null
+    private var client: DumpClient? = null
 
     private val _analysis = MutableStateFlow(AnalysisState())
     val analysis: StateFlow<AnalysisState> = _analysis.asStateFlow()
@@ -139,7 +146,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setOutputs(outputs: DumpOutputs) = _state.update { it.copy(outputs = outputs) }
 
-    fun setKeepForAnalysis(keep: Boolean) = _state.update { it.copy(keepForAnalysis = keep) }
+    fun setSeparateProcess(separate: Boolean) = _state.update { it.copy(separateProcess = separate) }
 
     /**
      * Pede para parar. O dump so e dado como parado quando o job termina de fato:
@@ -147,6 +154,12 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
      * e na mesma pasta de saida.
      */
     fun cancel() {
+        client?.let { worker ->
+            if (!_state.value.running) return
+            worker.cancel()
+            _state.update { it.copy(cancelling = true, stage = "Cancelando...") }
+            return
+        }
         val current = job ?: return
         if (!current.isActive) return
         current.cancel()
@@ -159,22 +172,72 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         // Uma sessao antiga segura centenas de MB; solta antes de carregar outra.
         releaseSession()
         val options = _state.value
-        _state.update { it.copy(running = true, cancelling = false, log = emptyList(), stage = "Preparando") }
+        _state.update {
+            it.copy(running = true, cancelling = false, succeeded = false, log = emptyList(), stage = "Preparando")
+        }
+        if (options.separateProcess) runInWorker(target, options.outputs) else runHere(target, options.outputs)
+    }
 
+    /**
+     * Dump no processo ":dump". A analise de codigo depois carrega o ELF e o
+     * metadata de novo neste processo, mas sem o custo de gerar as saidas.
+     */
+    private fun runInWorker(target: Il2CppTarget, outputs: DumpOutputs) {
+        job = viewModelScope.launch {
+            val output = withContext(Dispatchers.IO) { outputDirFor(target) }
+            _state.update { it.copy(outputDir = output.absolutePath) }
+            val worker = DumpClient(getApplication(), object : DumpClient.Listener {
+                override fun onStage(stage: String) = _state.update { it.copy(stage = stage) }
+
+                override fun onLog(line: String) = appendLog(line)
+
+                override fun onReplay(stage: String, lines: List<String>) = _state.update {
+                    it.copy(stage = stage.ifEmpty { it.stage }, log = if (lines.isEmpty()) it.log else lines)
+                }
+
+                override fun onFinished(status: Int, message: String) {
+                    if (message.isNotEmpty()) appendLog(message)
+                    val stage = when (status) {
+                        DumpService.STATUS_OK -> "Concluido"
+                        DumpService.STATUS_CANCELLED -> "Cancelado"
+                        DumpService.STATUS_NO_MEMORY -> "Sem memoria"
+                        else -> "Falhou"
+                    }
+                    ended(stage, succeeded = status == DumpService.STATUS_OK)
+                }
+
+                override fun onWorkerDied(reason: String) {
+                    appendLog("ERRO: $reason")
+                    appendLog("o log ate aqui esta em ${File(output, "dump.log").absolutePath}")
+                    appendLog("dica: desmarque o DummyDll ou o il2cpp.h, que sao as saidas que mais usam memoria")
+                    ended("Processo do dump morreu", succeeded = false)
+                }
+            })
+            client = worker
+            worker.start(target, output, outputs)
+        }
+    }
+
+    private fun ended(stage: String, succeeded: Boolean) {
+        client = null
+        _state.update { it.copy(running = false, cancelling = false, stage = stage, succeeded = succeeded) }
+    }
+
+    /** O dump antigo, neste processo. */
+    private fun runHere(target: Il2CppTarget, outputs: DumpOutputs) {
         job = viewModelScope.launch {
             val output = withContext(Dispatchers.IO) { outputDirFor(target) }
             _state.update { it.copy(outputDir = output.absolutePath) }
             runCatching {
                 withContext(Dispatchers.Default) {
                     val context = coroutineContext
-                    val kept = DumpPipeline.run(
+                    DumpPipeline.run(
                         target = target,
                         outputDir = output,
                         cacheDir = getApplication<Application>().cacheDir,
                         dummyDllAttributes = readDummyDllAttributes(),
                         checkCancelled = { context.ensureActive() },
-                        outputs = options.outputs,
-                        keepSession = options.keepForAnalysis,
+                        outputs = outputs,
                         onStage = { stage ->
                             Log.i(TAG, "stage: $stage")
                             _state.update { it.copy(stage = stage) }
@@ -184,10 +247,6 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                             appendLog(line)
                         }
                     )
-                    if (kept != null) {
-                        session = kept
-                        _state.update { it.copy(sessionReady = true) }
-                    }
                 }
             }.onFailure { error ->
                 if (error is CancellationException) {
@@ -199,7 +258,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                     _state.update { it.copy(stage = "Falhou") }
                 }
             }.onSuccess {
-                _state.update { it.copy(stage = "Concluido") }
+                _state.update { it.copy(stage = "Concluido", succeeded = true) }
             }
             _state.update { it.copy(running = false, cancelling = false) }
         }
@@ -334,13 +393,17 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Analise de codigo (arm64) ----
 
     fun openAnalysis() {
-        val current = session ?: return
-        _analysis.update { AnalysisState(open = true, busy = analyzer == null, status = "Preparando a analise") }
-        if (analyzer != null) {
-            _analysis.update { it.copy(busy = false, status = statusOf(analyzer!!)) }
+        val target = _state.value.selected ?: return
+        if (_state.value.running) return
+        if (session != null && session?.target?.packageName != target.packageName) releaseSession()
+        _analysis.value = AnalysisState(open = true, busy = analyzer == null, status = "Preparando a analise")
+        analyzer?.let { ready ->
+            _analysis.update { it.copy(busy = false, status = statusOf(ready)) }
             return
         }
         launchAnalysis {
+            val current = session ?: loadSession(target)
+            _analysis.update { it.copy(status = "Montando os indices de metodos") }
             when (val opened = MethodAnalyzer.open(current.executor)) {
                 is AnalyzerOpenResult.Unsupported -> _analysis.update { it.copy(busy = false, error = opened.reason) }
                 is AnalyzerOpenResult.Ready -> {
@@ -437,6 +500,28 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Carrega o ELF, o metadata e o binario neste processo, sem gerar saidas. O dump
+     * em si roda no processo ":dump", entao a analise carrega o que precisa aqui.
+     */
+    private suspend fun loadSession(target: Il2CppTarget): DumpSession {
+        val context = currentCoroutineContext()
+        val output = withContext(Dispatchers.IO) { outputDirFor(target) }
+        val loaded = DumpPipeline.run(
+            target = target,
+            outputDir = output,
+            cacheDir = getApplication<Application>().cacheDir,
+            onStage = { stage -> _analysis.update { it.copy(status = "Carregando: $stage") } },
+            onLog = { line -> Log.i(TAG, line) },
+            checkCancelled = { context.ensureActive() },
+            outputs = DumpOutputs(dumpCs = false, script = false, header = false, dummyDll = false),
+            keepSession = true
+        ) ?: error("a sessao nao foi criada")
+        session = loaded
+        _state.update { it.copy(sessionReady = true) }
+        return loaded
+    }
+
     private fun statusOf(a: MethodAnalyzer): String = "Pronto. Busque um metodo pelo nome (ex.: Player\$\$Update)."
 
     private fun launchAnalysis(status: String = "", body: suspend () -> Unit) {
@@ -468,6 +553,9 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        // O dump no outro processo continua em primeiro plano; so a tela se desliga.
+        client?.release()
+        client = null
         assetsCancelled = true
         assetsJob?.cancel()
         closeExtractor()

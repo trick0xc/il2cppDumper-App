@@ -1,6 +1,10 @@
 package com.trickhook.il2cppdumper
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +55,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A notificacao do dump em segundo plano (Android 13+ pede permissao).
+        if (savedInstanceState == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+                .launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -131,7 +142,8 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
                     onBack = model::clearSelection,
                     onRun = model::run,
                     onOutputs = model::setOutputs,
-                    onKeep = model::setKeepForAnalysis,
+                    onSeparate = model::setSeparateProcess,
+                    onAnalyze = model::openAnalysis,
                     onAssets = model::openAssets
                 )
                 else -> TargetList(state, onPick = model::select, onRescan = model::scan)
@@ -196,7 +208,8 @@ private fun TargetPanel(
     onBack: () -> Unit,
     onRun: () -> Unit,
     onOutputs: (DumpOutputs) -> Unit,
-    onKeep: (Boolean) -> Unit,
+    onSeparate: (Boolean) -> Unit,
+    onAnalyze: () -> Unit,
     onAssets: () -> Unit
 ) {
     val target = state.selected ?: return
@@ -217,12 +230,16 @@ private fun TargetPanel(
         Toggle("script.json + stringliteral.json", outputs.script) { onOutputs(outputs.copy(script = it)) }
         Toggle("il2cpp.h", outputs.header) { onOutputs(outputs.copy(header = it)) }
         Toggle("DummyDll", outputs.dummyDll) { onOutputs(outputs.copy(dummyDll = it)) }
-        Toggle("Manter carregado para analise de codigo (usa mais memoria)", state.keepForAnalysis, onKeep)
+        Toggle("Dumpar em processo separado (sem memoria, morre so o dump)", state.separateProcess, onSeparate)
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = onRun) { Text("Dumpar") }
-            OutlinedButton(onClick = onAssets) { Text("Assets") }
             OutlinedButton(onClick = onBack) { Text("Voltar") }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = onAnalyze) { Text("Analisar codigo") }
+            OutlinedButton(onClick = onAssets) { Text("Assets") }
         }
     }
 }
@@ -288,9 +305,8 @@ private fun RunPanel(
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = onBack) { Text("Voltar") }
-                if (state.sessionReady) Button(onClick = onAnalyze) { Text("Analisar codigo") }
-                // Com a sessao carregada, os MonoBehaviours saem em JSON.
-                if (state.sessionReady) OutlinedButton(onClick = onAssets) { Text("Assets") }
+                if (state.succeeded) Button(onClick = onAnalyze) { Text("Analisar codigo") }
+                if (state.succeeded) OutlinedButton(onClick = onAssets) { Text("Assets") }
             }
         }
     }

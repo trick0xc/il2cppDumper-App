@@ -65,7 +65,18 @@ object DumpPipeline {
         keepSession: Boolean = false
     ): DumpSession? {
         outputDir.mkdirs()
-        val stage: (String) -> Unit = { checkCancelled(); onStage(it) }
+        val meter = MemoryMeter()
+        // Amostra o heap a cada checagem (entre etapas e a cada bloco escrito), para o
+        // pico da etapa sair certo no log.
+        val check: () -> Unit = { meter.sample(); checkCancelled() }
+        var current = ""
+        val stage: (String) -> Unit = { name ->
+            check()
+            if (current.isNotEmpty()) onLog("  [mem] $current: ${meter.report()}")
+            current = name
+            onStage(name)
+        }
+        onLog("[mem] inicio: ${meter.report()}")
         val started = System.currentTimeMillis()
         var library: ByteSource? = null
         var metadataSource: ByteSource? = null
@@ -149,19 +160,19 @@ object DumpPipeline {
             val executor = Il2CppExecutor(metadata, binary)
 
             if (outputs.dumpCs) {
-                write(outputDir, "dump.cs", stage, onLog, checkCancelled) { DumpWriter(executor, DumpOptions()).write(it) }
+                write(outputDir, "dump.cs", stage, onLog, check) { DumpWriter(executor, DumpOptions()).write(it) }
             }
             if (outputs.script) {
-                write(outputDir, "script.json", stage, onLog, checkCancelled) { ScriptWriter(executor).writeScript(it) }
-                write(outputDir, "stringliteral.json", stage, onLog, checkCancelled) {
+                write(outputDir, "script.json", stage, onLog, check) { ScriptWriter(executor).writeScript(it) }
+                write(outputDir, "stringliteral.json", stage, onLog, check) {
                     ScriptWriter(executor).writeStringLiterals(it)
                 }
             }
             if (outputs.header) {
-                write(outputDir, "il2cpp.h", stage, onLog, checkCancelled) { HeaderWriter(executor).write(it) }
+                write(outputDir, "il2cpp.h", stage, onLog, check) { HeaderWriter(executor).write(it) }
             }
             if (outputs.dummyDll) {
-                writeDummyDll(outputDir, executor, dummyDllAttributes, stage, onLog, checkCancelled)
+                writeDummyDll(outputDir, executor, dummyDllAttributes, stage, onLog, check)
             }
 
             onLog("Total ${(System.currentTimeMillis() - started) / 1000}s")
@@ -173,6 +184,10 @@ object DumpPipeline {
                 kept = DumpSession(target, outputDir, elf, metadata, binary, executor, listOf(library, metadataSource))
             }
             return kept
+        } catch (noMemory: OutOfMemoryError) {
+            // Os objetos da etapa que estourou ja ficaram sem referencia aqui, entao
+            // montar a mensagem cabe no heap.
+            throw DumpOutOfMemoryException("sem memoria em \"$current\" (${meter.brief()})")
         } finally {
             if (kept == null) {
                 runCatching { library?.close() }
