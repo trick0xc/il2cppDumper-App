@@ -1,4 +1,4 @@
-package com.trickhook.il2cppdumper
+package com.dhg0x.il2cppdumper
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
@@ -7,6 +7,7 @@ import android.os.Build
 import com.trickhook.il2cpp.elf.ElfImage
 import com.trickhook.il2cpp.io.ByteSource
 import com.trickhook.il2cpp.io.MappedByteSource
+import com.trickhook.il2cpp.metadata.EmbeddedMetadata
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -23,13 +24,19 @@ data class Il2CppTarget(
     val metadataSource: String,
     val metadataEntry: String,
     /** O APK base e os splits; os assets Unity ficam espalhados por eles. */
-    val apks: List<String> = emptyList()
+    val apks: List<String> = emptyList(),
+    /**
+     * O metadata nao vem solto: esta dentro de [metadataSource] (o libunity.so
+     * extraido, ou o APK com [metadataEntry] apontando para ele). Standoff 2.
+     */
+    val metadataEmbedded: Boolean = false
 )
 
 object ApkSource {
 
     private const val METADATA_NAME = "global-metadata.dat"
     private const val LIBRARY_NAME = "libil2cpp.so"
+    private const val UNITY_NAME = "libunity.so"
 
     /**
      * The marker we look for when the host is not called libil2cpp.so. Games that
@@ -63,7 +70,11 @@ object ApkSource {
         // Metadata first: it is the cheap gate. Only a game that ships a
         // global-metadata.dat is worth the cost of probing its native libraries
         // for the IL2CPP host.
-        val metadata = findMetadata(apks) ?: return null
+        // Sem metadata solto, ainda pode estar embutido no libunity.so (Standoff 2).
+        // Ter libil2cpp.so e libunity.so lado a lado e um teste barato que deixa de
+        // fora quem nao e Unity; a busca do metadata em si fica para a hora do dump.
+        val loose = findMetadata(apks)
+        val metadata = loose ?: findEmbeddedHost(info, apks) ?: return null
         val library = findLibrary(info, apks) ?: return null
 
         val versionName = runCatching {
@@ -82,7 +93,8 @@ object ApkSource {
             librarySize = library.size,
             metadataSource = metadata.first,
             metadataEntry = metadata.second,
-            apks = apks
+            apks = apks,
+            metadataEmbedded = loose == null
         )
     }
 
@@ -200,6 +212,27 @@ object ApkSource {
         return null
     }
 
+    /**
+     * Onde esta o libunity.so de um jogo IL2CPP que nao manda global-metadata.dat:
+     * (arquivo extraido, "") ou (APK, entrada). So conta se o libil2cpp.so esta
+     * junto, do mesmo ABI.
+     */
+    private fun findEmbeddedHost(info: ApplicationInfo, apks: List<String>): Pair<String, String>? {
+        val dir = info.nativeLibraryDir?.let { File(it) }
+        if (dir != null) {
+            val unity = File(dir, UNITY_NAME)
+            if (unity.canRead() && unity.length() > 0 && File(dir, LIBRARY_NAME).canRead()) {
+                return unity.absolutePath to ""
+            }
+        }
+        for (abi in abiOrder) {
+            val unity = "lib/$abi/$UNITY_NAME"
+            val apk = apks.firstOrNull { hasEntry(it, unity) } ?: continue
+            if (apks.any { hasEntry(it, "lib/$abi/$LIBRARY_NAME") }) return apk to unity
+        }
+        return null
+    }
+
     private fun hasEntry(apk: String, entry: String): Boolean =
         runCatching { ZipFile(apk).use { it.getEntry(entry) != null } }.getOrDefault(false)
 
@@ -235,12 +268,62 @@ object ApkSource {
 
     /** Opens the metadata the same way; it always has to come out of the APK. */
     fun openMetadata(target: Il2CppTarget, cacheDir: File, onLog: (String) -> Unit): ByteSource {
+        if (target.metadataEmbedded) return openEmbeddedMetadata(target, cacheDir, onLog)
         val family = "${target.packageName}-meta-"
         val name = family + stamp(File(target.metadataSource)) + "-" + METADATA_NAME
         val staged = stage(cacheDir, family, name, onLog) { destination ->
             extractEntry(target.metadataSource, target.metadataEntry, destination)
         }
         return mapPrivate(staged, onLog)
+    }
+
+    /**
+     * Recorta o metadata de dentro do libunity.so para um arquivo proprio no cache.
+     * O libunity.so so e copiado quando vem de dentro do APK, e essa copia some
+     * assim que o recorte fica pronto.
+     */
+    private fun openEmbeddedMetadata(target: Il2CppTarget, cacheDir: File, onLog: (String) -> Unit): ByteSource {
+        val family = "${target.packageName}-meta-"
+        val origin = File(target.metadataSource)
+        val name = family + stamp(origin) + "-embedded-" + METADATA_NAME
+        val staged = stage(cacheDir, family, name, onLog) { destination ->
+            val fromApk = target.metadataEntry.isNotEmpty()
+            val host = if (fromApk) File(destination.parentFile, "${destination.name}.unity") else origin
+            try {
+                if (fromApk) extractEntry(target.metadataSource, target.metadataEntry, host)
+                onLog("  procurando o metadata dentro de ${host.name.substringAfterLast('-')} (${host.length()} bytes)")
+                val found = MappedByteSource.readOnly(host).use { EmbeddedMetadata.find(it) }
+                    ?: throw IllegalStateException(
+                        "nenhum global-metadata.dat em claro (nem com XOR de 1 byte) dentro de $UNITY_NAME: " +
+                            "provavelmente esta cifrado; manda o $UNITY_NAME para analisar"
+                    )
+                onLog(
+                    "  metadata v${found.version} embutido em +0x${found.offset.toString(16)}, ${found.length} bytes" +
+                        (if (found.xorKey != 0) ", XOR 0x${found.xorKey.toString(16)}" else "") +
+                        (if (found.alternatives > 0) " (mais ${found.alternatives} candidatos menores ignorados)" else "")
+                )
+                copyRange(host, found.offset, found.length, destination)
+            } finally {
+                if (fromApk) host.delete()
+            }
+        }
+        return mapPrivate(staged, onLog)
+    }
+
+    private fun copyRange(from: File, offset: Long, length: Long, to: File) {
+        from.inputStream().use { input ->
+            to.outputStream().use { output ->
+                val src = input.channel
+                val dst = output.channel
+                var moved = 0L
+                while (moved < length) {
+                    val step = src.transferTo(offset + moved, length - moved, dst)
+                    if (step <= 0L) break
+                    moved += step
+                }
+                check(moved == length) { "recorte do metadata parou em $moved de $length bytes" }
+            }
+        }
     }
 
     /** Bytes currently held by staged copies, for the UI. */

@@ -1,4 +1,4 @@
-package com.trickhook.il2cppdumper
+package com.dhg0x.il2cppdumper
 
 import android.app.Application
 import android.util.Log

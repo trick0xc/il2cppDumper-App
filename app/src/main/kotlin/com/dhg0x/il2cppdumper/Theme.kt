@@ -1,4 +1,4 @@
-package com.trickhook.il2cppdumper
+package com.dhg0x.il2cppdumper
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme

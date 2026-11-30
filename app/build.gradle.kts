@@ -13,11 +13,11 @@ base {
 val releaseKeystore = System.getenv("SIGNING_KEYSTORE")?.let { file(it) }?.takeIf { it.isFile }
 
 android {
-    namespace = "com.trickhook.il2cppdumper"
+    namespace = "com.dhg0x.il2cppdumper"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.trickhook.il2cppdumper"
+        applicationId = "com.dhg0x.il2cppdumper"
         minSdk = 26
         targetSdk = 35
         versionCode = 4

@@ -1,4 +1,4 @@
-package com.trickhook.il2cppdumper
+package com.dhg0x.il2cppdumper
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -221,7 +221,12 @@ private fun TargetPanel(
         Field("Biblioteca", target.libraryPath)
         Field("Escolhida porque", target.libraryReason)
         Field("APK da lib", target.librarySource.ifEmpty { "extraida" })
-        Field("APK do metadata", target.metadataSource)
+        if (target.metadataEmbedded) {
+            Field("Metadata", "embutido no libunity.so: ${target.metadataSource}" +
+                if (target.metadataEntry.isNotEmpty()) " -> ${target.metadataEntry}" else "")
+        } else {
+            Field("APK do metadata", target.metadataSource)
+        }
         Spacer(Modifier.height(12.dp))
         val outputs = state.outputs
         Text("Gerar", style = MaterialTheme.typography.labelMedium)

@@ -1,4 +1,4 @@
-package com.trickhook.il2cppdumper
+package com.dhg0x.il2cppdumper
 
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
@@ -295,6 +295,7 @@ class DumpService : Service() {
                 putExtra("t.metadataSource", target.metadataSource)
                 putExtra("t.metadataEntry", target.metadataEntry)
                 putStringArrayListExtra("t.apks", ArrayList(target.apks))
+                putExtra("t.metadataEmbedded", target.metadataEmbedded)
                 putExtra(EXTRA_OUTPUT_DIR, outputDir.absolutePath)
                 putExtra(EXTRA_DUMP_CS, outputs.dumpCs)
                 putExtra(EXTRA_SCRIPT, outputs.script)
@@ -316,7 +317,8 @@ class DumpService : Service() {
                 librarySize = intent.getLongExtra("t.librarySize", 0L),
                 metadataSource = s("metadataSource") ?: return null,
                 metadataEntry = s("metadataEntry").orEmpty(),
-                apks = intent.getStringArrayListExtra("t.apks").orEmpty()
+                apks = intent.getStringArrayListExtra("t.apks").orEmpty(),
+                metadataEmbedded = intent.getBooleanExtra("t.metadataEmbedded", false)
             )
         }
 

@@ -1,4 +1,4 @@
-package com.trickhook.il2cppdumper
+package com.dhg0x.il2cppdumper
 
 import com.trickhook.il2cpp.elf.ElfImage
 import com.trickhook.il2cpp.elf.UnreliableRanges
@@ -147,6 +147,12 @@ object DumpPipeline {
                 throw error
             }
             onLog("metadata v${metadata.version}, ${metadata.typeDefs.size} tipos, ${metadata.methodDefs.size} metodos")
+            if (target.metadataEmbedded) {
+                // Recortado do libunity.so: fica salvo solto, ja sem o XOR se havia.
+                val carved = File(outputDir, "global-metadata.dat")
+                saveSource(metadataSource, carved, check)
+                onLog("metadata recortado salvo em ${carved.name} (${carved.length()} bytes)")
+            }
             val layout = metadata.methodDefLayout
             if (!layout.isStandard) {
                 onLog("Il2CppMethodDefinition ${layout.stride} bytes, ${layout.padSize} extra em +0x${layout.padOffset.toString(16)}")
@@ -197,6 +203,20 @@ object DumpPipeline {
     }
 
     private const val SANITY = 0xFAB11BAFL
+
+    private fun saveSource(source: ByteSource, file: File, check: () -> Unit) {
+        val chunk = ByteArray(BUFFER)
+        file.outputStream().use { out ->
+            var at = 0L
+            while (at < source.size) {
+                check()
+                val length = minOf(chunk.size.toLong(), source.size - at).toInt()
+                source.copyOut(at, chunk, 0, length)
+                out.write(chunk, 0, length)
+                at += length
+            }
+        }
+    }
 
     /**
      * Grava os assemblies do DummyDll. Eles saem um de cada vez porque o
