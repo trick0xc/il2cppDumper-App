@@ -9,6 +9,9 @@ base {
     archivesName.set("il2cppdumper")
 }
 
+// Chave fixa de assinatura. Sem SIGNING_KEYSTORE o release cai na chave de debug.
+val releaseKeystore = System.getenv("SIGNING_KEYSTORE")?.let { file(it) }?.takeIf { it.isFile }
+
 android {
     namespace = "com.trickhook.il2cppdumper"
     compileSdk = 35
@@ -21,10 +24,21 @@ android {
         versionName = "4.0"
     }
 
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS")
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
     }
 
