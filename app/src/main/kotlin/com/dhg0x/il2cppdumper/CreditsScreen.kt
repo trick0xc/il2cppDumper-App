@@ -108,14 +108,6 @@ fun CreditsScreen(appearance: AppearanceSettings) {
             LinkRow("Atualizacoes", "github.com/dhg0x/il2cppDumper-App", "https://github.com/dhg0x/il2cppDumper-App")
         }
 
-        SectionCard("Baseado em") {
-            Text(
-                "Il2CppDumper (Perfare), com suporte a Free Fire, CODM, Standoff 2 e jogos Unreal Engine 4.22+. " +
-                    "Visual inspirado no Ekspensify; fonte Inter (Rasmus Andersson, SIL Open Font License 1.1).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
         Spacer(Modifier.height(8.dp))
     }
 }
