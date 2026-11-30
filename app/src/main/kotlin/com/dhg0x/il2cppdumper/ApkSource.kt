@@ -29,7 +29,22 @@ data class Il2CppTarget(
      * O metadata nao vem solto: esta dentro de [metadataSource] (o libunity.so
      * extraido, ou o APK com [metadataEntry] apontando para ele). Standoff 2.
      */
-    val metadataEmbedded: Boolean = false
+    val metadataEmbedded: Boolean = false,
+    /**
+     * Sem libil2cpp.so: o IL2CPP inteiro e o metadata estao dentro do
+     * libunity.so ([libraryPath]). O Standoff 2 faz isso, com o metadata embaralhado.
+     */
+    val il2cppMerged: Boolean = false,
+    // So para mostrar na tela.
+    val versionCode: Long = 0L,
+    val targetSdk: Int = 0,
+    val lastUpdate: Long = 0L,
+    /** Soma do APK base e dos splits. */
+    val apkBytes: Long = 0L,
+    /** Tamanho do global-metadata.dat solto; 0 se embutido ou desconhecido. */
+    val metadataBytes: Long = 0L,
+    /** Versao lida do cabecalho do metadata solto; 0 se nao deu para ler. */
+    val metadataVersion: Int = 0
 )
 
 object ApkSource {
@@ -74,12 +89,23 @@ object ApkSource {
         // Ter libil2cpp.so e libunity.so lado a lado e um teste barato que deixa de
         // fora quem nao e Unity; a busca do metadata em si fica para a hora do dump.
         val loose = findMetadata(apks)
-        val metadata = loose ?: findEmbeddedHost(info, apks) ?: return null
-        val library = findLibrary(info, apks) ?: return null
+        // Ultimo caso: so o libunity.so, com o IL2CPP linkado dentro dele.
+        val merged = if (loose == null) findMergedUnity(info, apks) else null
+        val metadata = loose ?: merged?.let { it.containerOrPath() } ?: findEmbeddedHost(info, apks) ?: return null
+        val library = merged ?: findLibrary(info, apks) ?: return null
 
-        val versionName = runCatching {
-            pm.getPackageInfo(info.packageName, 0).versionName
-        }.getOrNull().orEmpty()
+        val packageInfo = runCatching { pm.getPackageInfo(info.packageName, 0) }.getOrNull()
+        val versionName = packageInfo?.versionName.orEmpty()
+        val versionCode = when {
+            packageInfo == null -> 0L
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> packageInfo.longVersionCode
+            else -> @Suppress("DEPRECATION") packageInfo.versionCode.toLong()
+        }
+        val (metadataBytes, metadataVersion) =
+            if (loose != null) peekMetadata(loose.first, loose.second) else 0L to 0
+        // Lib dentro do APK: o tamanho vem da entrada do zip.
+        val librarySize = library.size.takeIf { it > 0L }
+            ?: entrySize(library.source, library.path)
 
         return Il2CppTarget(
             packageName = info.packageName,
@@ -90,11 +116,18 @@ object ApkSource {
             librarySource = library.source,
             libraryName = library.name,
             libraryReason = library.reason,
-            librarySize = library.size,
+            librarySize = librarySize,
             metadataSource = metadata.first,
             metadataEntry = metadata.second,
             apks = apks,
-            metadataEmbedded = loose == null
+            metadataEmbedded = loose == null,
+            il2cppMerged = merged != null,
+            versionCode = versionCode,
+            targetSdk = info.targetSdkVersion,
+            lastUpdate = packageInfo?.lastUpdateTime ?: 0L,
+            apkBytes = apks.sumOf { File(it).length() },
+            metadataBytes = metadataBytes,
+            metadataVersion = metadataVersion
         )
     }
 
@@ -105,7 +138,10 @@ object ApkSource {
         val name: String,
         val reason: String,
         val size: Long
-    )
+    ) {
+        /** (arquivo, "") quando extraido; (APK, entrada) quando dentro do APK. */
+        fun containerOrPath(): Pair<String, String> = if (source.isEmpty()) path to "" else source to path
+    }
 
     private fun apkPaths(info: ApplicationInfo): List<String> {
         val all = mutableListOf<String>()
@@ -232,6 +268,91 @@ object ApkSource {
         }
         return null
     }
+
+    /**
+     * Um libunity.so sem libil2cpp.so e sem Mono do lado: o IL2CPP foi linkado
+     * dentro dele (Standoff 2). O metadata e procurado la dentro na hora do dump.
+     */
+    private fun findMergedUnity(info: ApplicationInfo, apks: List<String>): LibraryLocation? {
+        val reason = "IL2CPP linkado no $UNITY_NAME (nao ha $LIBRARY_NAME)"
+        val dir = info.nativeLibraryDir?.let { File(it) }
+        if (dir != null) {
+            val unity = File(dir, UNITY_NAME)
+            val names = dir.list().orEmpty()
+            if (unity.canRead() && unity.length() > 0 && LIBRARY_NAME !in names && names.none { it.startsWith("libmono") }) {
+                return LibraryLocation(dir.name, unity.absolutePath, "", UNITY_NAME, reason, unity.length())
+            }
+            if (unity.canRead()) return null
+        }
+        for (abi in abiOrder) {
+            val unity = "lib/$abi/$UNITY_NAME"
+            val apk = apks.firstOrNull { hasEntry(it, unity) } ?: continue
+            val prefix = "lib/$abi/"
+            val others = apks.flatMap { entryNames(it, prefix) }
+            if (others.any { it.endsWith("/$LIBRARY_NAME") || it.substringAfterLast('/').startsWith("libmono") }) return null
+            return LibraryLocation(abi, unity, apk, UNITY_NAME, reason, entrySize(apk, unity))
+        }
+        return null
+    }
+
+    private fun entryNames(apk: String, prefix: String): List<String> = runCatching {
+        ZipFile(apk).use { zip -> zip.entries().asSequence().map { it.name }.filter { it.startsWith(prefix) }.toList() }
+    }.getOrDefault(emptyList())
+
+    /**
+     * Metadata produzido a partir da propria biblioteca (convertido ou recortado):
+     * vai para o cache uma vez e fica mapeado fora do heap. O nome leva o tamanho e
+     * a data da biblioteca, entao uma atualizacao do jogo gera de novo.
+     */
+    fun openDerivedMetadata(
+        target: Il2CppTarget,
+        cacheDir: File,
+        kind: String,
+        onLog: (String) -> Unit,
+        produce: (File) -> Unit
+    ): ByteSource {
+        val family = "${target.packageName}-meta-"
+        val origin = File(target.librarySource.ifEmpty { target.libraryPath })
+        val name = family + stamp(origin) + "-$kind-" + METADATA_NAME
+        val staged = stage(cacheDir, family, name, onLog, produce)
+        return mapPrivate(staged, onLog)
+    }
+
+    /** Tamanho e versao do metadata solto, lendo so os 8 primeiros bytes. */
+    private fun peekMetadata(apk: String, entry: String): Pair<Long, Int> = runCatching {
+        ZipFile(apk).use { zip ->
+            val found = zip.getEntry(entry) ?: return@use 0L to 0
+            val head = ByteArray(8)
+            val read = zip.getInputStream(found).use { input -> input.readNBytesCompat(head) }
+            var version = 0
+            if (read == 8) {
+                // Em claro ou com XOR de um byte (o Metadata desfaz os dois).
+                val key = (head[0].toInt() xor 0xAF) and 0xFF
+                val magicOk = ((head[1].toInt() xor key) and 0xFF) == 0x1B &&
+                    ((head[2].toInt() xor key) and 0xFF) == 0xB1 &&
+                    ((head[3].toInt() xor key) and 0xFF) == 0xFA
+                if (magicOk) {
+                    for (i in 0 until 4) version = version or (((head[4 + i].toInt() xor key) and 0xFF) shl (8 * i))
+                    if (version !in 1..99) version = 0
+                }
+            }
+            found.size.coerceAtLeast(0L) to version
+        }
+    }.getOrDefault(0L to 0)
+
+    private fun java.io.InputStream.readNBytesCompat(into: ByteArray): Int {
+        var total = 0
+        while (total < into.size) {
+            val n = read(into, total, into.size - total)
+            if (n <= 0) break
+            total += n
+        }
+        return total
+    }
+
+    private fun entrySize(apk: String, entry: String): Long =
+        if (apk.isEmpty()) 0L
+        else runCatching { ZipFile(apk).use { it.getEntry(entry)?.size ?: 0L } }.getOrDefault(0L).coerceAtLeast(0L)
 
     private fun hasEntry(apk: String, entry: String): Boolean =
         runCatching { ZipFile(apk).use { it.getEntry(entry) != null } }.getOrDefault(false)

@@ -77,7 +77,9 @@ class Il2CppBinary(
     val elf: ElfImage,
     val metadata: Metadata,
     requestedCodeRegistration: Long = 0L,
-    requestedMetadataRegistration: Long = 0L
+    requestedMetadataRegistration: Long = 0L,
+    /** Layout das structs do binario; outro que o padrao para jogos que as reordenam. */
+    val dialect: BinaryDialect = BinaryDialect.Standard
 ) {
 
     private val reader = elf.reader()
@@ -229,7 +231,7 @@ class Il2CppBinary(
 
         genericInstPointers = readPointerArray(meta.genericInsts, meta.genericInstsCount)
         genericInsts = Array(genericInstPointers.size) { index ->
-            readAt(genericInstPointers[index], MISSING_GENERIC_INST) { readGenericInst(reader) }
+            readAt(genericInstPointers[index], MISSING_GENERIC_INST) { dialect.genericInst(reader) }
         }
 
         fieldOffsetsArePointers = detectFieldOffsetsArePointers(meta, running)
@@ -269,7 +271,7 @@ class Il2CppBinary(
                 badTypes++
                 missingType
             } else {
-                readAt(address, missingType) { readIl2CppType(reader, running) }
+                readAt(address, missingType) { dialect.type(reader, running) }
             }
             byAddress[address] = type
             type
@@ -284,7 +286,7 @@ class Il2CppBinary(
                 MISSING_TYPE_DEFINITION_SIZES
             } else {
                 readAt(sizePointers[index], MISSING_TYPE_DEFINITION_SIZES) {
-                    readTypeDefinitionSizes(reader)
+                    dialect.typeDefinitionSizes(reader)
                 }
             }
         }
@@ -295,7 +297,7 @@ class Il2CppBinary(
         var directMethodPointers = LongArray(0)
         if (running >= 24.2) {
             for (modulePointer in readPointerArray(code.codeGenModules, code.codeGenModulesCount)) {
-                val module = readAt(modulePointer, null) { readCodeGenModule(reader, running) } ?: continue
+                val module = readAt(modulePointer, null) { dialect.codeGenModule(reader, running) } ?: continue
                 val name = readStringAt(module.moduleName) ?: continue
                 modules[name] = module
                 modulePointers[name] = readPointerArray(module.methodPointers, module.methodPointerCount)
@@ -393,17 +395,17 @@ class Il2CppBinary(
     fun readType(address: Long): Il2CppType {
         val blank = Il2CppType(0L, 0, version)
         if (isUnreliableAt(address, IL2CPP_TYPE_BYTES)) return blank
-        return readAt(address, blank) { readIl2CppType(reader, version) }
+        return readAt(address, blank) { dialect.type(reader, version) }
     }
 
     fun genericClassAt(address: Long): Il2CppGenericClass? =
-        readAt(address, null) { readGenericClass(reader, version) }
+        readAt(address, null) { dialect.genericClass(reader, version) }
 
     fun genericInstAt(address: Long): Il2CppGenericInst? =
-        readAt(address, null) { readGenericInst(reader) }
+        readAt(address, null) { dialect.genericInst(reader) }
 
     fun arrayTypeAt(address: Long): Il2CppArrayType? =
-        readAt(address, null) { readArrayType(reader, pointerSize) }
+        readAt(address, null) { dialect.arrayType(reader, pointerSize) }
 
     fun stringAt(address: Long): String? = readStringAt(address)
 
@@ -465,10 +467,10 @@ class Il2CppBinary(
     }
 
     private fun readCodeRegistrationAt(address: Long, forVersion: Double) =
-        readAt(address, Il2CppCodeRegistration()) { readCodeRegistration(reader, forVersion) }
+        readAt(address, Il2CppCodeRegistration()) { dialect.codeRegistration(reader, forVersion) }
 
     private fun readMetadataRegistrationAt(address: Long, forVersion: Double) =
-        readAt(address, Il2CppMetadataRegistration()) { readMetadataRegistration(reader, forVersion) }
+        readAt(address, Il2CppMetadataRegistration()) { dialect.metadataRegistration(reader, forVersion) }
 
     private fun fitsInImage(count: Long, stride: Int) =
         count > 0L && count <= Int.MAX_VALUE && count * stride <= reader.size
@@ -512,7 +514,7 @@ class Il2CppBinary(
 
     private fun looksLikeRuntimeRgctx(code: Il2CppCodeRegistration, forVersion: Double): Boolean {
         for (modulePointer in readPointerArray(code.codeGenModules, code.codeGenModulesCount)) {
-            val module = readAt(modulePointer, null) { readCodeGenModule(reader, forVersion) } ?: continue
+            val module = readAt(modulePointer, null) { dialect.codeGenModule(reader, forVersion) } ?: continue
             if (module.rgctxsCount <= 0L) continue
             val entries = readRgctxArray(module.rgctxs, module.rgctxsCount, forVersion)
             return entries.isNotEmpty() && entries.all { it.dataDummy.toLong() > COUNT_SANITY_LIMIT }
@@ -568,7 +570,7 @@ class Il2CppBinary(
                 MISSING_METHOD_SPEC
             } else {
                 reader.seek(at)
-                readMethodSpec(reader)
+                dialect.methodSpec(reader)
             }
         }
     }
@@ -578,7 +580,7 @@ class Il2CppBinary(
         forVersion: Double
     ): Array<Il2CppGenericMethodFunctionsDefinitions> {
         val count = meta.genericMethodTableCount
-        val stride = sizeOfGenericMethodFunctionsDefinitions(forVersion)
+        val stride = dialect.genericMethodFunctionsStride(forVersion)
         if (!canRead(meta.genericMethodTable, count, stride)) return emptyArray()
         val base = elf.mapVaToOffset(meta.genericMethodTable)
         val out = ArrayList<Il2CppGenericMethodFunctionsDefinitions>(count.toInt())
@@ -589,7 +591,7 @@ class Il2CppBinary(
                 continue
             }
             reader.seek(at)
-            out.add(readGenericMethodFunctionsDefinitions(reader, forVersion))
+            out.add(dialect.genericMethodFunctions(reader, forVersion))
         }
         return out.toTypedArray()
     }
@@ -610,5 +612,13 @@ class Il2CppBinary(
             codeRegistration: Long,
             metadataRegistration: Long
         ) = Il2CppBinary(elf, metadata, codeRegistration, metadataRegistration)
+
+        fun load(
+            elf: ElfImage,
+            metadata: Metadata,
+            codeRegistration: Long,
+            metadataRegistration: Long,
+            dialect: BinaryDialect
+        ) = Il2CppBinary(elf, metadata, codeRegistration, metadataRegistration, dialect)
     }
 }

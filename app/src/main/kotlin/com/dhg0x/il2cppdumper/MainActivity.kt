@@ -48,6 +48,30 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Switch
+import androidx.compose.ui.semantics.Role
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 
@@ -83,7 +107,7 @@ fun DumperScreen(model: DumperViewModel = viewModel()) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Il2CppDumper") }) },
+        topBar = { TopAppBar(title = { Text("il2cppdumper", fontWeight = FontWeight.Bold) }) },
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
@@ -160,41 +184,103 @@ private fun Centered(content: @Composable () -> Unit) {
     ) { content() }
 }
 
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun TargetList(state: DumperState, onPick: (Il2CppTarget) -> Unit, onRescan: () -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val shown = remember(state.targets, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) state.targets
+        else state.targets.filter { q in it.label.lowercase() || q in it.packageName.lowercase() }
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("${state.targets.size} apps IL2CPP", style = MaterialTheme.typography.titleMedium)
-        OutlinedButton(onClick = onRescan) { Text("Reescanear") }
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Jogos IL2CPP", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "${state.targets.size} encontrados no aparelho",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        FilledTonalIconButton(onClick = onRescan) {
+            Icon(Icons.Default.Refresh, contentDescription = "Reescanear")
+        }
     }
     if (state.scanError.isNotEmpty()) {
         Text(state.scanError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
     Spacer(Modifier.height(12.dp))
+    if (state.targets.size > 3) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            shape = RoundedCornerShape(50),
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = { Text("Buscar pelo nome ou pacote") }
+        )
+        Spacer(Modifier.height(12.dp))
+    }
     if (state.targets.isEmpty()) {
-        Centered { Text("Nenhum app com libil2cpp.so encontrado") }
+        Centered {
+            Icon(
+                Icons.Default.SearchOff, contentDescription = null,
+                modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            Text("Nenhum jogo IL2CPP encontrado", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Procura apps com libil2cpp.so e global-metadata.dat (ou metadata no libunity.so)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         return
     }
     LazyColumn(
         state = rememberLazyListState(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(state.targets, key = { it.packageName }) { target ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp)) {
-                    Text(target.label, style = MaterialTheme.typography.titleSmall)
-                    Text(target.packageName, style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        "${target.abi}  ${target.versionName}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { onPick(target) }) { Text("Selecionar") }
+        items(shown, key = { it.packageName }) { target ->
+            Card(
+                onClick = { onPick(target) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AppIcon(target.packageName, 52.dp)
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(target.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                target.packageName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "v${target.versionName.ifEmpty { "?" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        target.summaryChips().forEach { (text, accent) -> InfoChip(text, accent) }
+                    }
                 }
             }
         }
@@ -212,59 +298,92 @@ private fun TargetPanel(
     onAssets: () -> Unit
 ) {
     val target = state.selected ?: return
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(target.label, style = MaterialTheme.typography.titleMedium)
-        Text(target.packageName, style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(12.dp))
-        Field("ABI", target.abi)
-        Field("Versao", target.versionName)
-        Field("Biblioteca", target.libraryPath)
-        Field("Escolhida porque", target.libraryReason)
-        Field("APK da lib", target.librarySource.ifEmpty { "extraida" })
-        if (target.metadataEmbedded) {
-            Field("Metadata", "embutido no libunity.so: ${target.metadataSource}" +
-                if (target.metadataEntry.isNotEmpty()) " -> ${target.metadataEntry}" else "")
-        } else {
-            Field("APK do metadata", target.metadataSource)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        TextButton(onClick = onBack, contentPadding = PaddingValues(0.dp)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("Jogos")
         }
-        Spacer(Modifier.height(12.dp))
-        val outputs = state.outputs
-        Text("Gerar", style = MaterialTheme.typography.labelMedium)
-        Toggle("dump.cs", outputs.dumpCs) { onOutputs(outputs.copy(dumpCs = it)) }
-        Toggle("script.json + stringliteral.json", outputs.script) { onOutputs(outputs.copy(script = it)) }
-        Toggle("il2cpp.h", outputs.header) { onOutputs(outputs.copy(header = it)) }
-        Toggle("DummyDll", outputs.dummyDll) { onOutputs(outputs.copy(dummyDll = it)) }
-        Toggle("Dumpar em processo separado (sem memoria, morre so o dump)", state.separateProcess, onSeparate)
-        Spacer(Modifier.height(20.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AppIcon(target.packageName, 72.dp)
+            Spacer(Modifier.width(16.dp))
+            Column {
+                Text(target.label, style = MaterialTheme.typography.titleLarge)
+                Text(target.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                InfoChip(target.abi, accent = true)
+            }
+        }
+
+        SectionCard("App") {
+            InfoRow("Versao", target.versionName.ifEmpty { "?" } +
+                if (target.versionCode > 0) "  (${target.versionCode})" else "")
+            if (target.targetSdk > 0) InfoRow("Target SDK", target.targetSdk.toString())
+            InfoRow("Atualizado", formatDate(target.lastUpdate))
+            InfoRow("APKs", "${target.apks.size} (${formatBytes(target.apkBytes)})")
+            target.apks.forEachIndexed { index, apk ->
+                InfoRow(if (index == 0) "base" else "split $index", apk, mono = true)
+            }
+        }
+
+        SectionCard("IL2CPP") {
+            InfoRow("Biblioteca", "${target.libraryName}  ${formatBytes(target.librarySize)}")
+            InfoRow("Por que", target.libraryReason)
+            InfoRow("Origem", target.librarySource.ifEmpty { "extraida no aparelho" }, mono = target.librarySource.isNotEmpty())
+            InfoRow("Caminho", target.libraryPath, mono = true)
+            if (target.il2cppMerged) {
+                InfoRow("Metadata", "dentro do libunity.so junto com o IL2CPP (procurado na hora do dump; " +
+                    "o formato embaralhado do Standoff 2 e convertido)")
+            } else if (target.metadataEmbedded) {
+                InfoRow("Metadata", "embutido no libunity.so (recortado na hora do dump)")
+                InfoRow("Origem", target.metadataSource +
+                    if (target.metadataEntry.isNotEmpty()) " -> ${target.metadataEntry}" else "", mono = true)
+            } else {
+                InfoRow("Metadata", (if (target.metadataVersion > 0) "v${target.metadataVersion}  " else "") +
+                    formatBytes(target.metadataBytes))
+                InfoRow("Origem", "${target.metadataSource} -> ${target.metadataEntry}", mono = true)
+            }
+        }
+
+        SectionCard("Gerar") {
+            val outputs = state.outputs
+            Toggle("dump.cs", outputs.dumpCs) { onOutputs(outputs.copy(dumpCs = it)) }
+            Toggle("script.json + stringliteral.json", outputs.script) { onOutputs(outputs.copy(script = it)) }
+            Toggle("il2cpp.h", outputs.header) { onOutputs(outputs.copy(header = it)) }
+            Toggle("DummyDll", outputs.dummyDll) { onOutputs(outputs.copy(dummyDll = it)) }
+            Toggle("Processo separado (sem memoria, morre so o dump)", state.separateProcess, onSeparate)
+        }
+
+        Button(onClick = onRun, modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)) {
+            Icon(Icons.Default.PlayArrow, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Dumpar")
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = onRun) { Text("Dumpar") }
-            OutlinedButton(onClick = onBack) { Text("Voltar") }
+            OutlinedButton(onClick = onAnalyze, modifier = Modifier.weight(1f)) { Text("Analisar codigo") }
+            OutlinedButton(onClick = onAssets, modifier = Modifier.weight(1f)) { Text("Assets") }
         }
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = onAnalyze) { Text("Analisar codigo") }
-            OutlinedButton(onClick = onAssets) { Text("Assets") }
-        }
     }
 }
 
 @Composable
 private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = checked, onCheckedChange = onChange)
-        Text(label, style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-@Composable
-private fun Field(label: String, value: String) {
-    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall)
-        Text(
-            value,
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace
-        )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
