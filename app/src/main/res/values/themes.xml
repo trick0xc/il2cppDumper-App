@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Il2CppDumper" parent="android:Theme.Material.NoActionBar" />
+    <!-- Mesmo fundo do tema Compose, para a janela nao piscar em branco ao abrir. -->
+    <style name="Theme.Il2CppDumper" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF061B09</item>
+        <item name="android:statusBarColor">#FF061B09</item>
+        <item name="android:navigationBarColor">#FF072419</item>
+        <item name="android:colorAccent">#FF03D47C</item>
+    </style>
 </resources>
