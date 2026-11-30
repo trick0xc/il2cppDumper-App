@@ -14,6 +14,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -142,12 +145,29 @@ private val shapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp)
 )
 
+/** Inter (rsms/inter, SIL OFL 1.1), a mesma fonte do Ekspensify. */
+val Inter = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold)
+)
+
 private val typography = Typography().run {
+    fun TextStyle.inter(weight: FontWeight? = null) = copy(fontFamily = Inter, fontWeight = weight ?: fontWeight)
     copy(
-        titleLarge = titleLarge.copy(fontWeight = FontWeight.Bold),
-        titleMedium = titleMedium.copy(fontWeight = FontWeight.SemiBold),
-        titleSmall = titleSmall.copy(fontWeight = FontWeight.SemiBold),
-        labelLarge = labelLarge.copy(fontWeight = FontWeight.SemiBold)
+        displayLarge = displayLarge.inter(), displayMedium = displayMedium.inter(), displaySmall = displaySmall.inter(),
+        headlineLarge = headlineLarge.inter(FontWeight.Bold), headlineMedium = headlineMedium.inter(FontWeight.Bold),
+        headlineSmall = headlineSmall.inter(FontWeight.SemiBold),
+        titleLarge = titleLarge.inter(FontWeight.Bold),
+        titleMedium = titleMedium.inter(FontWeight.SemiBold),
+        titleSmall = titleSmall.inter(FontWeight.SemiBold),
+        bodyLarge = bodyLarge.inter(FontWeight.Medium),
+        bodyMedium = bodyMedium.inter(),
+        bodySmall = bodySmall.inter(),
+        labelLarge = labelLarge.inter(FontWeight.SemiBold),
+        labelMedium = labelMedium.inter(FontWeight.Medium),
+        labelSmall = labelSmall.inter(FontWeight.Medium)
     )
 }
 

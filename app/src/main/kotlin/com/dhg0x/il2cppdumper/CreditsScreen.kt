@@ -110,7 +110,8 @@ fun CreditsScreen(appearance: AppearanceSettings) {
 
         SectionCard("Baseado em") {
             Text(
-                "Il2CppDumper (Perfare), com suporte a Free Fire, CODM, Standoff 2 e jogos Unreal Engine 4.22+.",
+                "Il2CppDumper (Perfare), com suporte a Free Fire, CODM, Standoff 2 e jogos Unreal Engine 4.22+. " +
+                    "Visual inspirado no Ekspensify; fonte Inter (Rasmus Andersson, SIL Open Font License 1.1).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
