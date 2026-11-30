@@ -71,6 +71,8 @@ class DumpService : Service() {
             return START_NOT_STICKY
         }
         val outputDir = File(intent.getStringExtra(EXTRA_OUTPUT_DIR) ?: return START_NOT_STICKY)
+        // Marcador para a tela se religar se o app for fechado no meio do dump.
+        runCatching { marker(this).writeText(intent.toUri(Intent.URI_INTENT_SCHEME)) }
         val outputs = DumpOutputs(
             dumpCs = intent.getBooleanExtra(EXTRA_DUMP_CS, true),
             script = intent.getBooleanExtra(EXTRA_SCRIPT, true),
@@ -165,6 +167,7 @@ class DumpService : Service() {
             putString(KEY_OUTPUT_DIR, outputDir)
         }
         finished = result
+        runCatching { marker(this).delete() }
         broadcast(MSG_FINISHED) { putAll(result) }
         stopForeground(STOP_FOREGROUND_REMOVE)
         notifyDone(status, message)
@@ -308,6 +311,29 @@ class DumpService : Service() {
                 putExtra(EXTRA_HEADER, outputs.header)
                 putExtra(EXTRA_DUMMY_DLL, outputs.dummyDll)
             }
+
+        private fun marker(context: Context) = File(context.filesDir, "dump-em-andamento.uri")
+
+        /**
+         * O alvo do dump que esta rodando agora no processo ":dump", se houver. O
+         * marcador sozinho nao basta (o processo pode ter morrido): o servico tem
+         * que estar de pe.
+         */
+        fun runningTarget(context: Context): Pair<Il2CppTarget, File>? {
+            val file = marker(context)
+            if (!file.isFile) return null
+            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            @Suppress("DEPRECATION")
+            val alive = manager.getRunningServices(Int.MAX_VALUE).any { it.service.className == DumpService::class.java.name }
+            if (!alive) {
+                file.delete()
+                return null
+            }
+            val intent = runCatching { Intent.parseUri(file.readText(), Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return null
+            val target = readTarget(intent) ?: return null
+            val output = File(intent.getStringExtra(EXTRA_OUTPUT_DIR) ?: return null)
+            return target to output
+        }
 
         private fun readTarget(intent: Intent): Il2CppTarget? {
             fun s(key: String) = intent.getStringExtra("t.$key")

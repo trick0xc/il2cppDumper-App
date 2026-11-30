@@ -58,6 +58,14 @@ class DumpClient(private val context: Context, private val listener: Listener) {
         if (!bound) finish { listener.onWorkerDied("nao foi possivel ligar ao processo do dump") }
     }
 
+    /** Liga num dump que ja esta rodando (o app foi fechado e aberto de novo). */
+    fun attach() {
+        startedAt = System.currentTimeMillis()
+        done = false
+        bound = context.bindService(Intent(context, DumpService::class.java), connection, 0)
+        if (!bound) finish { listener.onWorkerDied("o dump em andamento nao respondeu") }
+    }
+
     fun cancel() = send(DumpService.MSG_CANCEL)
 
     /** Desliga da tela. O dump continua em primeiro plano se ainda estiver rodando. */

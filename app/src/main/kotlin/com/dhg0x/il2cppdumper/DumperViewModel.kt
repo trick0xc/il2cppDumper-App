@@ -381,7 +381,15 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         job = viewModelScope.launch {
             val output = withContext(Dispatchers.IO) { outputDirFor(target) }
             _state.update { it.copy(outputDir = output.absolutePath) }
-            val worker = DumpClient(getApplication(), object : DumpClient.Listener {
+            val worker = newWorkerClient(output)
+            client = worker
+            worker.start(target, output, outputs)
+        }
+    }
+
+    /** Cliente do processo ":dump" que atualiza a tela com o que ele manda. */
+    private fun newWorkerClient(output: File): DumpClient =
+        DumpClient(getApplication(), object : DumpClient.Listener {
                 override fun onStage(stage: String) = _state.update { it.copy(stage = stage) }
 
                 override fun onLog(line: String) = appendLog(line)
@@ -408,8 +416,18 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                     ended("Processo do dump morreu", succeeded = false)
                 }
             })
+
+    init {
+        // O app pode ter sido fechado com um dump rodando no outro processo: religa.
+        viewModelScope.launch {
+            val running = withContext(Dispatchers.IO) { DumpService.runningTarget(getApplication()) } ?: return@launch
+            val (target, output) = running
+            _state.update {
+                it.copy(selected = target, running = true, stage = "Reconectando ao dump em andamento", outputDir = output.absolutePath)
+            }
+            val worker = newWorkerClient(output)
             client = worker
-            worker.start(target, output, outputs)
+            worker.attach()
         }
     }
 
