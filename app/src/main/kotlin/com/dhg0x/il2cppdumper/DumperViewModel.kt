@@ -33,6 +33,8 @@ data class DumperState(
     val scanning: Boolean = false,
     val running: Boolean = false,
     val targets: List<Il2CppTarget> = emptyList(),
+    /** Pacotes que mudaram de versao desde o ultimo dump. */
+    val updated: Set<String> = emptySet(),
     val selected: Il2CppTarget? = null,
     val stage: String = "",
     val log: List<String> = emptyList(),
@@ -125,7 +127,68 @@ data class AnalysisState(
     val callers: List<CodeSite>? = null
 )
 
+/** Atualizacao do app: release mais nova, se for mais nova que a instalada. */
+data class UpdateState(
+    val checking: Boolean = false,
+    val available: AppUpdater.Release? = null,
+    val status: String = "",
+    val downloading: Boolean = false
+)
+
 class DumperViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val _update = MutableStateFlow(UpdateState())
+    val update: StateFlow<UpdateState> = _update.asStateFlow()
+
+    /** Procura uma versao nova; [manual] = o usuario pediu (mostra "ja esta atualizado"). */
+    fun checkUpdate(manual: Boolean) {
+        if (_update.value.checking || _update.value.downloading) return
+        val app = getApplication<Application>()
+        if (!manual && !AppUpdater.dueForCheck(app)) return
+        _update.update { it.copy(checking = true, status = if (manual) tr("Procurando atualizacao...") else it.status) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { AppUpdater.latest() } }
+            AppUpdater.markChecked(app)
+            val release = result.getOrNull()?.takeIf { AppUpdater.isNewer(it.version, BuildConfig.VERSION_NAME) }
+            _update.update {
+                it.copy(
+                    checking = false,
+                    available = release,
+                    status = when {
+                        release != null -> tr("Versao %s disponivel", release.version)
+                        result.isFailure && manual -> tr("Nao deu para consultar as releases: %s", result.exceptionOrNull()?.message ?: "")
+                        manual -> tr("Voce ja esta na versao mais nova")
+                        else -> ""
+                    }
+                )
+            }
+        }
+    }
+
+    /** Baixa a versao nova e abre o instalador. */
+    fun installUpdate() {
+        val release = _update.value.available ?: return
+        if (_update.value.downloading) return
+        val app = getApplication<Application>()
+        _update.update { it.copy(downloading = true, status = tr("Baixando...")) }
+        viewModelScope.launch {
+            val apk = withContext(Dispatchers.IO) {
+                runCatching {
+                    AppUpdater.download(app, release) { p ->
+                        _update.update { it.copy(status = if (p >= 0) tr("Baixando %s%%", p) else tr("Baixando...")) }
+                    }
+                }
+            }
+            apk.onSuccess { file ->
+                _update.update { it.copy(downloading = false, status = tr("Abrindo o instalador")) }
+                runCatching { AppUpdater.install(app, file) }.onFailure { e ->
+                    _update.update { it.copy(status = tr("Nao deu para abrir o instalador: %s", e.message ?: e)) }
+                }
+            }.onFailure { e ->
+                _update.update { it.copy(downloading = false, status = tr("Falha no download: %s", e.message ?: e)) }
+            }
+        }
+    }
 
     private val _state = MutableStateFlow(DumperState())
     val state: StateFlow<DumperState> = _state.asStateFlow()
@@ -174,11 +237,16 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(scanning = true, scanError = "") }
         viewModelScope.launch {
             val found = runCatching { withContext(Dispatchers.IO) { ApkSource.scan(getApplication()) } }
+            val filesDir = getApplication<Application>().filesDir
+            val updated = withContext(Dispatchers.IO) {
+                found.getOrNull().orEmpty().filter { DumpPipeline.updatedSinceLastDump(filesDir, it) }.map { it.packageName }.toSet()
+            }
             _state.update {
                 it.copy(
                     scanning = false,
                     targets = found.getOrDefault(it.targets),
-                    scanError = found.exceptionOrNull()?.let { e -> "falha na varredura: ${e.message ?: e}" }.orEmpty()
+                    updated = if (found.isSuccess) updated else it.updated,
+                    scanError = found.exceptionOrNull()?.let { e -> tr("falha na varredura: %s", e.message ?: e) }.orEmpty()
                 )
             }
         }
@@ -200,7 +268,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
             _viewer.value = ViewerState(
                 open = true,
                 hasDiff = diff.isFile,
-                status = if (index.isFile) "Indice de ${formatBytes(index.length())}. Busque por nome." else "Ainda nao ha dump deste jogo com indice; rode o dump primeiro."
+                status = if (index.isFile) tr("Indice de %s. Busque por nome.", formatBytes(index.length())) else tr("Ainda nao ha dump deste jogo com indice; rode o dump primeiro.")
             )
         }
     }
@@ -219,7 +287,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
             val context = coroutineContext
             val found = runCatching { DumpIndex.search(index, query) { context.ensureActive() } }.getOrDefault(emptyList())
             _viewer.update {
-                it.copy(busy = false, results = found, status = "${found.size} resultados para \"$query\"" + if (found.size >= 500) " (primeiros 500)" else "")
+                it.copy(busy = false, results = found, status = tr("%s resultados para \"%s\"", found.size, query) + if (found.size >= 500) tr(" (primeiros 500)") else "")
             }
         }
     }
@@ -230,7 +298,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         viewerJob = viewModelScope.launch(Dispatchers.IO) {
             val (index, _) = viewerFiles() ?: return@launch
             val members = runCatching { DumpIndex.members(index, owner) }.getOrDefault(emptyList())
-            _viewer.update { it.copy(busy = false, owner = owner, members = members, status = "${members.size - 1} membros") }
+            _viewer.update { it.copy(busy = false, owner = owner, members = members, status = tr("%s membros", members.size - 1)) }
         }
     }
 
@@ -263,7 +331,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 val zip = File(shareDir, OutputExport.suggestedName(target))
                 zip.outputStream().use { out ->
-                    OutputExport.zip(dir, out) { p -> _state.update { it.copy(exporting = "Compactando $p%") } }
+                    OutputExport.zip(dir, out) { p -> _state.update { it.copy(exporting = tr("Compactando %s%%", p)) } }
                 }
                 _state.update { it.copy(exporting = "", shareReady = zip.absolutePath) }
             } catch (error: Throwable) {
@@ -285,7 +353,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                 val app = getApplication<Application>()
                 val out = app.contentResolver.openOutputStream(uri) ?: throw IllegalStateException("destino nao abriu")
                 out.use { stream ->
-                    OutputExport.zip(outputDirFor(target), stream) { p -> _state.update { it.copy(exporting = "Salvando $p%") } }
+                    OutputExport.zip(outputDirFor(target), stream) { p -> _state.update { it.copy(exporting = tr("Salvando %s%%", p)) } }
                 }
                 _state.update { it.copy(exporting = "") }
                 appendLog("zip salvo")
@@ -336,7 +404,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                 _manual.update { it.copy(profile = picked, error = "") }
             } catch (error: Throwable) {
                 ManualFiles.clear(app, ManualFiles.PROFILE)
-                _manual.update { it.copy(profile = null, error = "perfil invalido: ${error.message ?: error}") }
+                _manual.update { it.copy(profile = null, error = tr("perfil invalido: %s", error.message ?: error)) }
             }
         }
     }
@@ -348,21 +416,21 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun importManual(uri: Uri, kind: String) {
         if (manualJob?.isActive == true) return
-        _manual.update { it.copy(busy = "Copiando...", error = "") }
+        _manual.update { it.copy(busy = tr("Copiando..."), error = "") }
         manualJob = viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             try {
                 val picked = ManualFiles.import(app, uri, kind) { percent ->
-                    _manual.update { it.copy(busy = if (percent >= 0) "Copiando $percent%" else "Copiando...") }
+                    _manual.update { it.copy(busy = if (percent >= 0) tr("Copiando %s%%", percent) else tr("Copiando...")) }
                 }
                 if (kind == ManualFiles.LIBRARY) {
                     val abi = ManualFiles.elfAbi(picked.path)
                     if (abi == null) {
                         ManualFiles.clear(app, kind)
-                        _manual.update { it.copy(busy = "", library = null, error = "${picked.name} nao e um ELF (.so)") }
+                        _manual.update { it.copy(busy = "", library = null, error = tr("%s nao e um ELF (.so)", picked.name)) }
                         return@launch
                     }
-                    _manual.update { it.copy(busy = "Verificando a lib...") }
+                    _manual.update { it.copy(busy = tr("Verificando a lib...")) }
                     val unreal = ManualFiles.unrealVersion(picked.path).orEmpty()
                     _manual.update { it.copy(busy = "", library = picked, libraryAbi = abi, unrealVersion = unreal) }
                 } else {
@@ -370,7 +438,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                     _manual.update {
                         it.copy(
                             busy = "", metadata = picked, metadataVersion = version,
-                            error = if (version == 0) "${picked.name}: cabecalho sem o magic do IL2CPP (cifrado?); da para tentar mesmo assim" else ""
+                            error = if (version == 0) tr("%s: cabecalho sem o magic do IL2CPP (cifrado?); da para tentar mesmo assim", picked.name) else ""
                         )
                     }
                 }
@@ -397,10 +465,10 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         val library = current.library ?: return
         try {
             val base = if (current.dumped) ManualFiles.parseAddress(current.dumpBase, "Base") else 0L
-            if (current.dumped && base == 0L) throw IllegalArgumentException("informe o endereco base em que a lib estava carregada")
+            if (current.dumped && base == 0L) throw IllegalArgumentException(tr("informe o endereco base em que a lib estava carregada"))
             val code = ManualFiles.parseAddress(current.codeRegistration, "CodeRegistration")
             val meta = ManualFiles.parseAddress(current.metadataRegistration, "MetadataRegistration")
-            if ((code == 0L) != (meta == 0L)) throw IllegalArgumentException("informe as duas registrations ou nenhuma")
+            if ((code == 0L) != (meta == 0L)) throw IllegalArgumentException(tr("informe as duas registrations ou nenhuma"))
             val unreal = current.unrealVersion.isNotEmpty()
             val metadata = if (unreal) null else current.metadata
             val id = library.name.substringBeforeLast('.').filter { it.isLetterOrDigit() || it in "._-" }.ifEmpty { "lib" }
@@ -455,13 +523,13 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         client?.let { worker ->
             if (!_state.value.running) return
             worker.cancel()
-            _state.update { it.copy(cancelling = true, stage = "Cancelando...") }
+            _state.update { it.copy(cancelling = true, stage = tr("Cancelando...")) }
             return
         }
         val current = job ?: return
         if (!current.isActive) return
         current.cancel()
-        _state.update { it.copy(cancelling = true, stage = "Cancelando...") }
+        _state.update { it.copy(cancelling = true, stage = tr("Cancelando...")) }
     }
 
     fun run() {
@@ -471,7 +539,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         releaseSession()
         val options = _state.value
         _state.update {
-            it.copy(running = true, cancelling = false, succeeded = false, log = emptyList(), stage = "Preparando")
+            it.copy(running = true, cancelling = false, succeeded = false, log = emptyList(), stage = tr("Preparando"))
         }
         if (options.separateProcess) runInWorker(target, options.outputs) else runHere(target, options.outputs)
     }
@@ -504,10 +572,10 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                 override fun onFinished(status: Int, message: String) {
                     if (message.isNotEmpty()) appendLog(message)
                     val stage = when (status) {
-                        DumpService.STATUS_OK -> "Concluido"
-                        DumpService.STATUS_CANCELLED -> "Cancelado"
-                        DumpService.STATUS_NO_MEMORY -> "Sem memoria"
-                        else -> "Falhou"
+                        DumpService.STATUS_OK -> tr("Concluido")
+                        DumpService.STATUS_CANCELLED -> tr("Cancelado")
+                        DumpService.STATUS_NO_MEMORY -> tr("Sem memoria")
+                        else -> tr("Falhou")
                     }
                     ended(stage, succeeded = status == DumpService.STATUS_OK)
                 }
@@ -516,17 +584,20 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                     appendLog("ERRO: $reason")
                     appendLog("o log ate aqui esta em ${File(output, "dump.log").absolutePath}")
                     appendLog("dica: desmarque o DummyDll ou o il2cpp.h, que sao as saidas que mais usam memoria")
-                    ended("Processo do dump morreu", succeeded = false)
+                    ended(tr("Processo do dump morreu"), succeeded = false)
                 }
             })
 
     init {
+        // Perfis novos do Standoff publicados no repositorio (no maximo a cada 12 h).
+        viewModelScope.launch(Dispatchers.IO) { runCatching { StandoffProfiles.refresh(getApplication()) } }
+        checkUpdate(manual = false)
         // O app pode ter sido fechado com um dump rodando no outro processo: religa.
         viewModelScope.launch {
             val running = withContext(Dispatchers.IO) { DumpService.runningTarget(getApplication()) } ?: return@launch
             val (target, output) = running
             _state.update {
-                it.copy(selected = target, running = true, stage = "Reconectando ao dump em andamento", outputDir = output.absolutePath)
+                it.copy(selected = target, running = true, stage = tr("Reconectando ao dump em andamento"), outputDir = output.absolutePath)
             }
             val worker = newWorkerClient(output)
             client = worker
@@ -556,6 +627,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                         outputs = outputs,
                         historyDir = DumpPipeline.historyDirFor(getApplication<Application>().filesDir, target),
                         standoffProfile = ManualFiles.current(getApplication(), ManualFiles.PROFILE)?.let { File(it.path) },
+                        profilesDir = StandoffProfiles.dir(getApplication()),
                         onStage = { stage ->
                             Log.i(TAG, "stage: $stage")
                             _state.update { it.copy(stage = stage) }
@@ -569,14 +641,14 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
             }.onFailure { error ->
                 if (error is CancellationException) {
                     appendLog("cancelado pelo usuario")
-                    _state.update { it.copy(stage = "Cancelado") }
+                    _state.update { it.copy(stage = tr("Cancelado")) }
                 } else {
                     Log.e(TAG, "falhou", error)
                     appendLog(error.message ?: error.toString())
-                    _state.update { it.copy(stage = "Falhou") }
+                    _state.update { it.copy(stage = tr("Falhou")) }
                 }
             }.onSuccess {
-                _state.update { it.copy(stage = "Concluido", succeeded = true) }
+                _state.update { it.copy(stage = tr("Concluido"), succeeded = true) }
             }
             _state.update { it.copy(running = false, cancelling = false) }
         }
@@ -603,7 +675,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         if (target.manual || target.isUnreal) return
         if (assetsJob?.isActive == true) return
         closeExtractor()
-        _assets.value = AssetsState(open = true, busy = true, stage = "Listando os assets", exportable = UnityAssetExtractor.EXPORTABLE_CLASSES)
+        _assets.value = AssetsState(open = true, busy = true, stage = tr("Listando os assets"), exportable = UnityAssetExtractor.EXPORTABLE_CLASSES)
         assetsCancelled = false
         assetsJob = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -628,20 +700,20 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                 _assets.update {
                     it.copy(
                         busy = false, listed = true,
-                        stage = "${found.assets.size} objetos em ${found.files.size} arquivos",
+                        stage = tr("%s objetos em %s arquivos", found.assets.size, found.files.size),
                         unityVersion = found.unityVersion.orEmpty(),
                         classCounts = found.classCounts,
                         selected = found.classCounts.keys.filter { name -> name in exportable }.toSet()
                     )
                 }
             } catch (cancelled: CancellationException) {
-                _assets.update { it.copy(busy = false, stage = "Cancelado") }
+                _assets.update { it.copy(busy = false, stage = tr("Cancelado")) }
             } catch (noMemory: OutOfMemoryError) {
-                _assets.update { it.copy(busy = false, stage = "Sem memoria para listar os assets") }
+                _assets.update { it.copy(busy = false, stage = tr("Sem memoria para listar os assets")) }
             } catch (error: Throwable) {
                 Log.e(TAG, "assets falhou", error)
                 assetLog(error.message ?: error.toString())
-                _assets.update { it.copy(busy = false, stage = "Falhou") }
+                _assets.update { it.copy(busy = false, stage = tr("Falhou")) }
             }
         }
     }
@@ -656,7 +728,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         val found = inventory ?: return
         val filter = _assets.value.selected
         if (filter.isEmpty() || assetsJob?.isActive == true) return
-        _assets.update { it.copy(busy = true, stage = "Exportando") }
+        _assets.update { it.copy(busy = true, stage = tr("Exportando")) }
         assetsCancelled = false
         assetsJob = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -666,15 +738,15 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                 assetLog("exportados ${summary.exported}, falharam ${summary.failed}, pulados ${summary.skipped}, ${summary.bytesWritten} bytes")
                 summary.exportedByClass.forEach { (name, n) -> assetLog("  $name: $n") }
                 summary.errors.take(30).forEach { assetLog("  erro: $it") }
-                _assets.update { it.copy(busy = false, stage = "Concluido: ${summary.exported} arquivos") }
+                _assets.update { it.copy(busy = false, stage = tr("Concluido: %s arquivos", summary.exported)) }
             } catch (cancelled: CancellationException) {
-                _assets.update { it.copy(busy = false, stage = "Cancelado") }
+                _assets.update { it.copy(busy = false, stage = tr("Cancelado")) }
             } catch (noMemory: OutOfMemoryError) {
-                _assets.update { it.copy(busy = false, stage = "Sem memoria durante a exportacao") }
+                _assets.update { it.copy(busy = false, stage = tr("Sem memoria durante a exportacao")) }
             } catch (error: Throwable) {
                 Log.e(TAG, "export falhou", error)
                 assetLog(error.message ?: error.toString())
-                _assets.update { it.copy(busy = false, stage = "Falhou") }
+                _assets.update { it.copy(busy = false, stage = tr("Falhou")) }
             }
         }
     }
@@ -717,14 +789,14 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         if (target.isUnreal) return
         if (_state.value.running) return
         if (session != null && session?.target?.packageName != target.packageName) releaseSession()
-        _analysis.value = AnalysisState(open = true, busy = analyzer == null, status = "Preparando a analise")
+        _analysis.value = AnalysisState(open = true, busy = analyzer == null, status = tr("Preparando a analise"))
         analyzer?.let { ready ->
             _analysis.update { it.copy(busy = false, status = statusOf(ready)) }
             return
         }
         launchAnalysis {
             val current = session ?: loadSession(target)
-            _analysis.update { it.copy(status = "Montando os indices de metodos") }
+            _analysis.update { it.copy(status = tr("Montando os indices de metodos")) }
             when (val opened = MethodAnalyzer.open(current.executor)) {
                 is AnalyzerOpenResult.Unsupported -> _analysis.update { it.copy(busy = false, error = opened.reason) }
                 is AnalyzerOpenResult.Ready -> {
@@ -743,11 +815,11 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     fun searchMethods(query: String) {
         val a = analyzer ?: return
         if (query.isBlank()) return
-        launchAnalysis("Buscando metodos") {
+        launchAnalysis(tr("Buscando metodos")) {
             val found = a.findMethods(query.trim(), limit = 200)
             _analysis.update {
                 it.copy(busy = false, methods = found, strings = emptyList(), listing = null, callers = null,
-                    status = "${found.size} metodos para \"$query\"" + if (found.size >= 200) " (primeiros 200)" else "")
+                    status = tr("%s metodos para \"%s\"", found.size, query) + if (found.size >= 200) tr(" (primeiros 200)") else "")
             }
         }
     }
@@ -755,14 +827,14 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     fun searchStrings(query: String) {
         val a = analyzer ?: return
         if (query.isBlank()) return
-        launchAnalysis("Indexando referencias a dados (so na primeira vez, pode demorar)") {
+        launchAnalysis(tr("Indexando referencias a dados (so na primeira vez, pode demorar)")) {
             a.prepareDataIndex { done, total ->
-                if (done % 4096 == 0) _analysis.update { it.copy(status = "Indexando dados: $done de $total metodos") }
+                if (done % 4096 == 0) _analysis.update { it.copy(status = tr("Indexando dados: %s de %s metodos", done, total)) }
             }
             val found = a.stringReferences(query.trim(), ignoreCase = true, limit = 300)
             _analysis.update {
                 it.copy(busy = false, strings = found, methods = emptyList(), listing = null, callers = null,
-                    status = "${found.size} usos de strings com \"$query\"")
+                    status = tr("%s usos de strings com \"%s\"", found.size, query))
             }
         }
     }
@@ -771,7 +843,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
 
     fun showAddress(address: Long) {
         val a = analyzer ?: return
-        launchAnalysis("Desmontando") {
+        launchAnalysis(tr("Desmontando")) {
             val listing = a.disassemble(address)
             val title = listing.method?.name ?: "0x${hex(a.rva(address))}"
             val lines = listing.lines.map { line ->
@@ -794,12 +866,12 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     fun showCallers() {
         val a = analyzer ?: return
         val method = _analysis.value.listing?.method ?: return
-        launchAnalysis("Indexando chamadas (so na primeira vez)") {
+        launchAnalysis(tr("Indexando chamadas (so na primeira vez)")) {
             a.prepareCallIndex { done, total ->
-                if (done % 8192 == 0) _analysis.update { it.copy(status = "Indexando chamadas: $done de $total metodos") }
+                if (done % 8192 == 0) _analysis.update { it.copy(status = tr("Indexando chamadas: %s de %s metodos", done, total)) }
             }
             val callers = a.callersOf(method.address)
-            _analysis.update { it.copy(busy = false, status = "${callers.size} chamadas", callers = callers) }
+            _analysis.update { it.copy(busy = false, status = tr("%s chamadas", callers.size), callers = callers) }
         }
     }
 
@@ -810,14 +882,14 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
         val a = analyzer ?: return
         val current = session ?: return
         val method = _analysis.value.listing?.method ?: return
-        launchAnalysis("Exportando") {
+        launchAnalysis(tr("Exportando")) {
             val dir = File(current.outputDir, "disasm").apply { mkdirs() }
             val safe = method.name.map { c -> if (c.isLetterOrDigit() || c in "._$-") c else '_' }.joinToString("").take(120)
             val file = File(dir, "${safe}_${hex(method.rva)}.s")
             file.bufferedWriter().use { out ->
                 ListingWriter(a).write(out, a.disassemble(method.address), _analysis.value.callers)
             }
-            _analysis.update { it.copy(busy = false, status = "salvo em ${file.absolutePath}") }
+            _analysis.update { it.copy(busy = false, status = tr("salvo em %s", file.absolutePath)) }
         }
     }
 
@@ -832,7 +904,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
             target = target,
             outputDir = output,
             cacheDir = getApplication<Application>().cacheDir,
-            onStage = { stage -> _analysis.update { it.copy(status = "Carregando: $stage") } },
+            onStage = { stage -> _analysis.update { it.copy(status = tr("Carregando: %s", trStage(stage))) } },
             onLog = { line -> Log.i(TAG, line) },
             checkCancelled = { context.ensureActive() },
             outputs = DumpOutputs(dumpCs = false, script = false, header = false, dummyDll = false),

@@ -64,11 +64,11 @@ fun ManualScreen(
         TextButton(onClick = onClose, contentPadding = PaddingValues(0.dp)) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
             Spacer(Modifier.width(6.dp))
-            Text("Jogos")
+            Text(tr("Jogos"))
         }
-        Text("Dumpar arquivos", style = MaterialTheme.typography.titleLarge)
+        Text(tr("Dumpar arquivos"), style = MaterialTheme.typography.titleLarge)
         Text(
-            "Para jogos que nao estao instalados, libs tiradas da memoria ou arquivos de outro aparelho.",
+            tr("Para jogos que nao estao instalados, libs tiradas da memoria ou arquivos de outro aparelho."),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -80,9 +80,9 @@ fun ManualScreen(
             Text(state.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
 
-        SectionCard("Biblioteca") {
+        SectionCard(tr("Biblioteca")) {
             Text(
-                "libil2cpp.so, libunity.so (IL2CPP embutido, Standoff 2) ou libUE4.so (Unreal Engine)",
+                tr("libil2cpp.so, libunity.so (IL2CPP embutido, Standoff 2) ou libUE4.so (Unreal Engine)"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -91,13 +91,13 @@ fun ManualScreen(
             OutlinedButton(onClick = onPickLibrary, enabled = idle) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (state.library == null) "Escolher .so" else "Trocar .so")
+                Text(if (state.library == null) tr("Escolher .so") else tr("Trocar .so"))
             }
         }
 
-        if (state.unrealVersion.isEmpty()) SectionCard("global-metadata.dat") {
+        if (state.unrealVersion.isEmpty()) SectionCard(tr("global-metadata.dat")) {
             Text(
-                "Opcional. Sem ele, o metadata e procurado dentro da lib.",
+                tr("Opcional. Sem ele, o metadata e procurado dentro da lib."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -107,41 +107,41 @@ fun ManualScreen(
                 }
                 if (state.metadata != null) {
                     IconButton(onClick = onClearMetadata, enabled = idle) {
-                        Icon(Icons.Default.Close, contentDescription = "Remover metadata")
+                        Icon(Icons.Default.Close, contentDescription = tr("Remover metadata"))
                     }
                 }
             }
             OutlinedButton(onClick = onPickMetadata, enabled = idle) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (state.metadata == null) "Escolher metadata" else "Trocar metadata")
+                Text(if (state.metadata == null) tr("Escolher metadata") else tr("Trocar metadata"))
             }
         }
 
-        SectionCard("Avancado") {
-            ToggleRow("Lib dumpada da memoria", state.dumped, onDumped)
+        SectionCard(tr("Avancado")) {
+            ToggleRow(tr("Lib dumpada da memoria"), state.dumped, onDumped)
             if (state.dumped) {
-                AddressField("Endereco base (ex.: 0x7a1b2c3000)", state.dumpBase, onDumpBase)
+                AddressField(tr("Endereco base (ex.: 0x7a1b2c3000)"), state.dumpBase, onDumpBase)
             }
             Text(
-                "Registrations: deixe em branco para procurar sozinho.",
+                tr("Registrations: deixe em branco para procurar sozinho."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             AddressField("CodeRegistration", state.codeRegistration, onCodeRegistration)
             AddressField("MetadataRegistration", state.metadataRegistration, onMetadataRegistration)
             Text(
-                "Perfil do Standoff 2 (JSON): so precisa se o jogo atualizar e o app pedir um perfil novo.",
+                tr("Perfil do Standoff 2 (JSON): opcional. Se nenhum perfil servir, o layout e deduzido sozinho."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) { PickedRow(state.profile, extra = "") }
                 if (state.profile != null) {
-                    IconButton(onClick = onClearProfile, enabled = idle) { Icon(Icons.Default.Close, contentDescription = "Remover perfil") }
+                    IconButton(onClick = onClearProfile, enabled = idle) { Icon(Icons.Default.Close, contentDescription = tr("Remover perfil")) }
                 }
             }
-            OutlinedButton(onClick = onPickProfile, enabled = idle) { Text(if (state.profile == null) "Importar perfil" else "Trocar perfil") }
+            OutlinedButton(onClick = onPickProfile, enabled = idle) { Text(if (state.profile == null) tr("Importar perfil") else tr("Trocar perfil")) }
         }
 
         Button(
@@ -150,7 +150,7 @@ fun ManualScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
-        ) { Text("Continuar") }
+        ) { Text(tr("Continuar")) }
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -158,7 +158,7 @@ fun ManualScreen(
 @Composable
 private fun PickedRow(file: PickedFile?, extra: String) {
     if (file == null) {
-        Text("nenhum arquivo", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(tr("nenhum arquivo"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
     Text(file.name, style = MaterialTheme.typography.titleSmall)

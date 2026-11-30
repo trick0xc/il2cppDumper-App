@@ -40,8 +40,8 @@ fun AssetsScreen(
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Assets Unity", style = MaterialTheme.typography.titleMedium)
-            TextButton(onClick = onClose) { Text("Fechar") }
+            Text(tr("Assets Unity"), style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = onClose) { Text(tr("Fechar")) }
         }
         Text(state.stage, style = MaterialTheme.typography.bodySmall)
         if (state.unityVersion.isNotEmpty()) {
@@ -51,7 +51,7 @@ fun AssetsScreen(
         Spacer(Modifier.height(8.dp))
 
         if (state.listed) {
-            Text("Exportar estas classes:", style = MaterialTheme.typography.labelMedium)
+            Text(tr("Exportar estas classes:"), style = MaterialTheme.typography.labelMedium)
             // As exportaveis primeiro; o resto so entra no assets.json.
             val classes = state.classCounts.entries
                 .sortedWith(compareBy<Map.Entry<String, Int>>({ it.key !in state.exportable }, { -it.value }))
@@ -67,7 +67,7 @@ fun AssetsScreen(
                             onCheckedChange = { onToggle(name) }
                         )
                         Text(
-                            "$name  ($count)" + if (exportable) "" else "  - so no inventario",
+                            "$name  ($count)" + if (exportable) "" else tr("  - so no inventario"),
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -77,9 +77,9 @@ fun AssetsScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (state.busy) {
-                OutlinedButton(onClick = onCancel) { Text("Cancelar") }
+                OutlinedButton(onClick = onCancel) { Text(tr("Cancelar")) }
             } else if (state.listed) {
-                Button(onClick = onExport, enabled = state.selected.isNotEmpty()) { Text("Exportar") }
+                Button(onClick = onExport, enabled = state.selected.isNotEmpty()) { Text(tr("Exportar")) }
             }
         }
         if (state.outputDir.isNotEmpty()) {

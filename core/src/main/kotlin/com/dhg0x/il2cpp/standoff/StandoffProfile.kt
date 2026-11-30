@@ -20,6 +20,10 @@ class StandoffProfile(
 ) {
     class Section(val name: String, val off: Int, val count: Int, val size: Int, val elem: Int)
 
+    /** Campos de uma struct de dois campos; perfis antigos sem ela ficam na ordem padrao. */
+    fun pairOrDefault(struct: String, first: String, second: String): IntArray =
+        fields[struct]?.let { intArrayOf(it[first] ?: 0, it[second] ?: 4) } ?: intArrayOf(0, 4)
+
     fun field(struct: String, name: String): Int =
         fields[struct]?.get(name) ?: throw StandoffMetadata.LayoutMismatch("perfil '${this.name}' sem $struct.$name")
 
@@ -129,6 +133,10 @@ class StandoffProfile(
                     "name" to 0, "assembly" to 26, "typeStart" to 24, "typeCount" to 12, "exportedTypeStart" to 34,
                     "exportedTypeCount" to 16, "entryPoint" to 4, "token" to 20, "caStart" to 30, "caCount" to 8
                 ),
+                "interfaceOffsets" to mapOf("type" to 0, "offset" to 4),
+                "fieldRefs" to mapOf("type" to 0, "field" to 4),
+                "attributeDataRange" to mapOf("token" to 0, "offset" to 4),
+                "unresolvedVirtualCallParameterRanges" to mapOf("start" to 0, "length" to 4),
                 "assemblies" to mapOf(
                     "image" to 64, "token" to 48, "refStart" to 52, "refCount" to 60, "name" to 12, "culture" to 44,
                     "publicKey" to 36, "hashAlg" to 0, "hashLen" to 20, "flags" to 16, "major" to 4, "minor" to 40,

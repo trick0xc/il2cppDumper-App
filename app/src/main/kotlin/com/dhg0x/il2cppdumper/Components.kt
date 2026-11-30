@@ -180,8 +180,8 @@ fun Il2CppTarget.summaryChips(): List<Pair<String, Boolean>> = buildList {
         return@buildList
     }
     add(
-        (if (il2cppMerged) "IL2CPP + metadata no libunity"
-        else if (metadataEmbedded) "metadata no libunity"
+        (if (il2cppMerged) tr("IL2CPP + metadata no libunity")
+        else if (metadataEmbedded) tr("metadata no libunity")
         else "metadata " + (if (metadataVersion > 0) "v$metadataVersion " else "") + formatBytes(metadataBytes)) to true
     )
     add("${libraryName.ifEmpty { "lib" }} ${formatBytes(librarySize)}" to false)

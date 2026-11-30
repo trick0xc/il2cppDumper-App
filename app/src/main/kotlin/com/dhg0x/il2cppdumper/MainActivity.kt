@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
             registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
                 .launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        I18n.load(applicationContext)
         val appearance = AppearanceSettings(applicationContext)
         setContent {
             val dark = isDarkTheme(appearance.mode)
@@ -124,6 +125,7 @@ fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewMo
     val assets by model.assets.collectAsStateWithLifecycle()
     val manual by model.manual.collectAsStateWithLifecycle()
     val viewer by model.viewer.collectAsStateWithLifecycle()
+    val update by model.update.collectAsStateWithLifecycle()
     val pickLibrary = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(model::importLibrary)
     }
@@ -152,7 +154,7 @@ fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewMo
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(send, "Compartilhar dump"))
+            context.startActivity(Intent.createChooser(send, tr("Compartilhar dump")))
         }
     }
 
@@ -184,8 +186,16 @@ fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewMo
                 .padding(16.dp)
         ) {
             if (tab == 1) {
-                CreditsScreen(appearance)
+                CreditsScreen(appearance, update, onCheckUpdate = { model.checkUpdate(manual = true) }, onInstallUpdate = model::installUpdate)
                 return@Column
+            }
+            val release = update.available
+            if (release != null && state.selected == null && !manual.open && !viewer.open) {
+                SectionCard(tr("Versao %s disponivel", release.version)) {
+                    if (update.status.isNotEmpty()) Text(update.status, style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = model::installUpdate, enabled = !update.downloading) { Text(tr("Atualizar para %s", release.version)) }
+                }
+                Spacer(Modifier.height(12.dp))
             }
             when {
                 state.scanning -> Centered { CircularProgressIndicator() }
@@ -281,19 +291,19 @@ private fun TargetList(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text("Jogos IL2CPP", style = MaterialTheme.typography.titleLarge)
+            Text(tr("Jogos IL2CPP"), style = MaterialTheme.typography.titleLarge)
             Text(
-                "${state.targets.size} encontrados no aparelho",
+                tr("%s encontrados no aparelho", state.targets.size),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         FilledTonalIconButton(onClick = onManual) {
-            Icon(Icons.Default.FolderOpen, contentDescription = "Dumpar arquivos")
+            Icon(Icons.Default.FolderOpen, contentDescription = tr("Dumpar arquivos"))
         }
         Spacer(Modifier.width(8.dp))
         FilledTonalIconButton(onClick = onRescan) {
-            Icon(Icons.Default.Refresh, contentDescription = "Reescanear")
+            Icon(Icons.Default.Refresh, contentDescription = tr("Reescanear"))
         }
     }
     if (state.scanError.isNotEmpty()) {
@@ -308,7 +318,7 @@ private fun TargetList(
             singleLine = true,
             shape = RoundedCornerShape(50),
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            placeholder = { Text("Buscar pelo nome ou pacote") }
+            placeholder = { Text(tr("Buscar pelo nome ou pacote")) }
         )
         Spacer(Modifier.height(12.dp))
     }
@@ -319,14 +329,14 @@ private fun TargetList(
                 modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(8.dp))
-            Text("Nenhum jogo IL2CPP encontrado", style = MaterialTheme.typography.titleSmall)
+            Text(tr("Nenhum jogo IL2CPP encontrado"), style = MaterialTheme.typography.titleSmall)
             Text(
-                "Procura apps com libil2cpp.so e global-metadata.dat (ou metadata no libunity.so)",
+                tr("Procura apps com libil2cpp.so e global-metadata.dat (ou metadata no libunity.so)"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(12.dp))
-            Button(onClick = onManual) { Text("Dumpar arquivos") }
+            Button(onClick = onManual) { Text(tr("Dumpar arquivos")) }
         }
         return
     }
@@ -368,6 +378,7 @@ private fun TargetList(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (target.packageName in state.updated) InfoChip(tr("Atualizado desde o ultimo dump"), accent = true)
                         target.summaryChips().forEach { (text, accent) -> InfoChip(text, accent) }
                     }
                 }
@@ -397,7 +408,7 @@ private fun TargetPanel(
         TextButton(onClick = onBack, contentPadding = PaddingValues(0.dp)) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
             Spacer(Modifier.width(6.dp))
-            Text("Jogos")
+            Text(tr("Jogos"))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             AppIcon(target.packageName, 72.dp)
@@ -411,22 +422,22 @@ private fun TargetPanel(
         }
 
         if (target.manual) {
-            SectionCard("Arquivos") {
-                InfoRow("Biblioteca", "${target.libraryName}  ${formatBytes(target.librarySize)}")
-                InfoRow("ABI", target.abi.ifEmpty { "?" })
-                InfoRow("Metadata", if (target.il2cppMerged) "procurado dentro da lib" else
+            SectionCard(tr("Arquivos")) {
+                InfoRow(tr("Biblioteca"), "${target.libraryName}  ${formatBytes(target.librarySize)}")
+                InfoRow(tr("ABI"), target.abi.ifEmpty { "?" })
+                InfoRow("Metadata", if (target.il2cppMerged) tr("procurado dentro da lib") else
                     (if (target.metadataVersion > 0) "v${target.metadataVersion}  " else "") + formatBytes(target.metadataBytes))
-                if (target.dumpBase != 0L) InfoRow("Dump da memoria", "base 0x${target.dumpBase.toString(16)}")
+                if (target.dumpBase != 0L) InfoRow(tr("Dump da memoria"), tr("base 0x%s", target.dumpBase.toString(16)))
                 if (target.codeRegistration != 0L) {
                     InfoRow("CodeRegistration", "0x${target.codeRegistration.toString(16)}")
                     InfoRow("MetadataRegistration", "0x${target.metadataRegistration.toString(16)}")
                 }
             }
-        } else SectionCard("App") {
-            InfoRow("Versao", target.versionName.ifEmpty { "?" } +
+        } else SectionCard(tr("App")) {
+            InfoRow(tr("Versao"), target.versionName.ifEmpty { "?" } +
                 if (target.versionCode > 0) "  (${target.versionCode})" else "")
             if (target.targetSdk > 0) InfoRow("Target SDK", target.targetSdk.toString())
-            InfoRow("Atualizado", formatDate(target.lastUpdate))
+            InfoRow(tr("Atualizado"), formatDate(target.lastUpdate))
             InfoRow("APKs", "${target.apks.size} (${formatBytes(target.apkBytes)})")
             target.apks.forEachIndexed { index, apk ->
                 InfoRow(if (index == 0) "base" else "split $index", apk, mono = true)
@@ -434,64 +445,71 @@ private fun TargetPanel(
         }
 
         if (target.isUnreal) SectionCard("Unreal Engine") {
-            InfoRow("Biblioteca", "${target.libraryName}  ${formatBytes(target.librarySize)}")
-            InfoRow("Origem", target.librarySource.ifEmpty { "extraida no aparelho" }, mono = target.librarySource.isNotEmpty())
-            InfoRow("Caminho", target.libraryPath, mono = true)
+            InfoRow(tr("Biblioteca"), "${target.libraryName}  ${formatBytes(target.librarySize)}")
+            InfoRow(tr("Origem"), target.librarySource.ifEmpty { tr("extraida no aparelho") }, mono = target.librarySource.isNotEmpty())
+            InfoRow(tr("Caminho"), target.libraryPath, mono = true)
             Text(
-                "O dump le as tabelas de reflexao da lib (UE 4.22 ou mais novo) e gera SDK.h com classes, " +
-                    "structs, enums, offsets e o endereco das funcoes nativas. Nao precisa abrir o jogo.",
+                tr("O dump le as tabelas de reflexao da lib (UE 4.22 ou mais novo) e gera SDK.h com classes, " +
+                    "structs, enums, offsets e o endereco das funcoes nativas. Nao precisa abrir o jogo."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        } else if (!target.manual) SectionCard("IL2CPP") {
-            InfoRow("Biblioteca", "${target.libraryName}  ${formatBytes(target.librarySize)}")
-            InfoRow("Por que", target.libraryReason)
-            InfoRow("Origem", target.librarySource.ifEmpty { "extraida no aparelho" }, mono = target.librarySource.isNotEmpty())
-            InfoRow("Caminho", target.libraryPath, mono = true)
+        } else if (!target.manual) SectionCard(tr("IL2CPP")) {
+            InfoRow(tr("Biblioteca"), "${target.libraryName}  ${formatBytes(target.librarySize)}")
+            InfoRow(tr("Por que"), target.libraryReason)
+            InfoRow(tr("Origem"), target.librarySource.ifEmpty { tr("extraida no aparelho") }, mono = target.librarySource.isNotEmpty())
+            InfoRow(tr("Caminho"), target.libraryPath, mono = true)
             if (target.il2cppMerged) {
-                InfoRow("Metadata", "dentro do libunity.so junto com o IL2CPP (procurado na hora do dump; " +
-                    "o formato embaralhado do Standoff 2 e convertido)")
+                InfoRow("Metadata", tr("dentro do libunity.so junto com o IL2CPP (procurado na hora do dump; " +
+                    "o formato embaralhado do Standoff 2 e convertido)"))
             } else if (target.metadataEmbedded) {
-                InfoRow("Metadata", "embutido no libunity.so (recortado na hora do dump)")
-                InfoRow("Origem", target.metadataSource +
+                InfoRow("Metadata", tr("embutido no libunity.so (recortado na hora do dump)"))
+                InfoRow(tr("Origem"), target.metadataSource +
                     if (target.metadataEntry.isNotEmpty()) " -> ${target.metadataEntry}" else "", mono = true)
             } else {
                 InfoRow("Metadata", (if (target.metadataVersion > 0) "v${target.metadataVersion}  " else "") +
                     formatBytes(target.metadataBytes))
-                InfoRow("Origem", "${target.metadataSource} -> ${target.metadataEntry}", mono = true)
+                InfoRow(tr("Origem"), "${target.metadataSource} -> ${target.metadataEntry}", mono = true)
             }
         }
 
-        if (target.isUnreal) SectionCard("Gerar") {
+        if (target.isUnreal) SectionCard(tr("Gerar")) {
             Text("SDK.h", style = MaterialTheme.typography.bodyMedium)
-            Toggle("Processo separado (sem memoria, morre so o dump)", state.separateProcess, onSeparate)
-        } else SectionCard("Gerar") {
+            Toggle(tr("Processo separado (sem memoria, morre so o dump)"), state.separateProcess, onSeparate)
+        } else SectionCard(tr("Gerar")) {
             val outputs = state.outputs
-            Toggle("dump.cs", outputs.dumpCs) { onOutputs(outputs.copy(dumpCs = it)) }
-            Toggle("script.json + stringliteral.json", outputs.script) { onOutputs(outputs.copy(script = it)) }
-            Toggle("il2cpp.h", outputs.header) { onOutputs(outputs.copy(header = it)) }
+            Toggle(tr("dump.cs"), outputs.dumpCs) { onOutputs(outputs.copy(dumpCs = it)) }
+            Toggle(tr("script.json + stringliteral.json"), outputs.script) { onOutputs(outputs.copy(script = it)) }
+            Toggle(tr("il2cpp.h"), outputs.header) { onOutputs(outputs.copy(header = it)) }
             Toggle("DummyDll", outputs.dummyDll) { onOutputs(outputs.copy(dummyDll = it)) }
-            Toggle("Modo pouca memoria (mais lento, para aparelhos com pouca RAM)", outputs.lowMemory) {
+            Toggle(tr("Modo pouca memoria (mais lento, para aparelhos com pouca RAM)"), outputs.lowMemory) {
                 onOutputs(outputs.copy(lowMemory = it))
             }
-            Toggle("Processo separado (sem memoria, morre so o dump)", state.separateProcess, onSeparate)
+            Toggle(tr("Processo separado (sem memoria, morre so o dump)"), state.separateProcess, onSeparate)
         }
 
+        if (target.packageName in state.updated) {
+            Text(
+                tr("A versao mudou desde o ultimo dump: as offsets podem ter mudado. Dumpe de novo para ver o que mudou (diff)."),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
         Button(onClick = onRun, modifier = Modifier
             .fillMaxWidth()
             .height(52.dp)) {
             Icon(Icons.Default.PlayArrow, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Dumpar")
+            Text(tr("Dumpar"))
         }
         OutlinedButton(onClick = onExplore, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.Search, contentDescription = null)
             Spacer(Modifier.width(6.dp))
-            Text("Explorar ultimo dump")
+            Text(tr("Explorar ultimo dump"))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (!target.isUnreal) OutlinedButton(onClick = onAnalyze, modifier = Modifier.weight(1f)) { Text("Analisar codigo") }
-            if (!target.manual && !target.isUnreal) OutlinedButton(onClick = onAssets, modifier = Modifier.weight(1f)) { Text("Assets") }
+            if (!target.isUnreal) OutlinedButton(onClick = onAnalyze, modifier = Modifier.weight(1f)) { Text(tr("Analisar codigo")) }
+            if (!target.manual && !target.isUnreal) OutlinedButton(onClick = onAssets, modifier = Modifier.weight(1f)) { Text(tr("Assets")) }
         }
         Spacer(Modifier.height(8.dp))
     }
@@ -512,7 +530,7 @@ private fun RunPanel(
     onExplore: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        Text(state.stage, style = MaterialTheme.typography.titleMedium)
+        Text(trStage(state.stage), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(8.dp))
         if (state.running) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(16.dp))
@@ -539,7 +557,7 @@ private fun RunPanel(
         Spacer(Modifier.height(12.dp))
         if (state.running) {
             OutlinedButton(onClick = onCancel, enabled = !state.cancelling) {
-                Text(if (state.cancelling) "Cancelando..." else "Cancelar")
+                Text(if (state.cancelling) tr("Cancelando...") else tr("Cancelar"))
             }
         } else {
             if (state.exporting.isNotEmpty()) {
@@ -552,26 +570,26 @@ private fun RunPanel(
                     Button(onClick = onShare, enabled = state.exporting.isEmpty(), modifier = Modifier.weight(1f)) {
                         Icon(Icons.Default.Share, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Compartilhar")
+                        Text(tr("Compartilhar"))
                     }
                     OutlinedButton(onClick = onSave, enabled = state.exporting.isEmpty(), modifier = Modifier.weight(1f)) {
                         Icon(Icons.Default.SaveAlt, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Salvar .zip")
+                        Text(tr("Salvar .zip"))
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = onExplore, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Search, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text("Explorar dump")
+                    Text(tr("Explorar dump"))
                 }
                 Spacer(Modifier.height(8.dp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = onBack) { Text("Voltar") }
-                if (state.succeeded && state.selected?.isUnreal != true) Button(onClick = onAnalyze) { Text("Analisar codigo") }
-                if (state.succeeded && state.selected?.manual != true && state.selected?.isUnreal != true) OutlinedButton(onClick = onAssets) { Text("Assets") }
+                OutlinedButton(onClick = onBack) { Text(tr("Voltar")) }
+                if (state.succeeded && state.selected?.isUnreal != true) Button(onClick = onAnalyze) { Text(tr("Analisar codigo")) }
+                if (state.succeeded && state.selected?.manual != true && state.selected?.isUnreal != true) OutlinedButton(onClick = onAssets) { Text(tr("Assets")) }
             }
         }
     }

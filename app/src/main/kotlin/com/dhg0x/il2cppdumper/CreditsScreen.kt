@@ -23,7 +23,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -40,7 +44,7 @@ import androidx.compose.ui.unit.sp
 
 /** Aba Info: aparencia (modo e cor de destaque) e creditos. */
 @Composable
-fun CreditsScreen(appearance: AppearanceSettings) {
+fun CreditsScreen(appearance: AppearanceSettings, update: UpdateState, onCheckUpdate: () -> Unit, onInstallUpdate: () -> Unit) {
     val dark = isDarkTheme(appearance.mode)
     Column(
         modifier = Modifier
@@ -68,47 +72,80 @@ fun CreditsScreen(appearance: AppearanceSettings) {
             )
         }
 
-        SectionCard("Aparencia") {
-            Text("Tema", style = MaterialTheme.typography.bodyMedium)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(50))
-                    .background(MaterialTheme.colorScheme.background)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                for (mode in ThemeMode.entries) {
-                    val selected = appearance.mode == mode
-                    Surface(
-                        onClick = { appearance.choose(mode) },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(50),
-                        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-                    ) {
-                        Text(
-                            mode.label,
-                            modifier = Modifier.padding(vertical = 10.dp),
-                            textAlign = TextAlign.Center,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+        SectionCard(tr("Aparencia")) {
+            Text(tr("Tema"), style = MaterialTheme.typography.bodyMedium)
+            Segmented(
+                options = ThemeMode.entries.map { tr(it.label) },
+                selected = ThemeMode.entries.indexOf(appearance.mode),
+                onSelect = { appearance.choose(ThemeMode.entries[it]) }
+            )
 
             Spacer(Modifier.height(4.dp))
-            Text("Cor de destaque", style = MaterialTheme.typography.bodyMedium)
+            Text(tr("Cor de destaque"), style = MaterialTheme.typography.bodyMedium)
             AccentPicker(selected = appearance.accent, dark = dark, onPick = appearance::choose)
         }
 
-        SectionCard("Desenvolvedor") {
-            InfoRow("Autor", "dhg0x")
+        SectionCard(tr("Atualizacoes")) {
+            InfoRow(tr("Versao instalada"), BuildConfig.VERSION_NAME)
+            if (update.status.isNotEmpty()) {
+                Text(update.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (update.checking || update.downloading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onCheckUpdate, enabled = !update.checking && !update.downloading) { Text(tr("Verificar agora")) }
+                if (update.available != null) {
+                    Button(onClick = onInstallUpdate, enabled = !update.downloading) { Text(tr("Atualizar para %s", update.available.version)) }
+                }
+            }
+        }
+
+        SectionCard(tr("Idioma")) {
+            val context = LocalContext.current
+            Segmented(
+                options = Language.entries.map { it.label },
+                selected = Language.entries.indexOf(I18n.language),
+                onSelect = { I18n.choose(context, Language.entries[it]) }
+            )
+        }
+
+        SectionCard(tr("Desenvolvedor")) {
+            InfoRow(tr("Autor"), "dhg0x")
             LinkRow("GitHub", "github.com/dhg0x", "https://github.com/dhg0x")
-            LinkRow("Atualizacoes", "github.com/dhg0x/il2cppDumper-App", "https://github.com/dhg0x/il2cppDumper-App")
+            LinkRow(tr("Repositorio"), "github.com/dhg0x/il2cppDumper-App", "https://github.com/dhg0x/il2cppDumper-App")
         }
 
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+/** Botoes lado a lado, um selecionado (tema, idioma). */
+@Composable
+private fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.background)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        for ((index, label) in options.withIndex()) {
+            val isSelected = index == selected
+            Surface(
+                onClick = { onSelect(index) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(50),
+                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
+            ) {
+                Text(
+                    label,
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 
@@ -145,7 +182,7 @@ private fun AccentPicker(selected: Accent, dark: Boolean, onPick: (Accent) -> Un
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    accent.label,
+                    tr(accent.label),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                 )

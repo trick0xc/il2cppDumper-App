@@ -14,6 +14,7 @@ import com.dhg0x.il2cpp.standoff.StandoffBinary
 import com.dhg0x.il2cpp.standoff.StandoffDiagnostics
 import com.dhg0x.il2cpp.standoff.StandoffMetadata
 import com.dhg0x.il2cpp.standoff.StandoffProfile
+import com.dhg0x.il2cpp.standoff.StandoffSolver
 import com.dhg0x.il2cpp.unreal.UnrealImage
 import com.dhg0x.il2cpp.unreal.UnrealReflection
 import com.dhg0x.il2cpp.unreal.UnrealSdkWriter
@@ -79,7 +80,9 @@ object DumpPipeline {
         /** Onde guardar o indice de cada versao para comparar com a proxima; null = nao guardar. */
         historyDir: File? = null,
         /** Perfil do Standoff importado pelo usuario (JSON), tentado antes do embutido. */
-        standoffProfile: File? = null
+        standoffProfile: File? = null,
+        /** Perfis baixados do repositorio e os deduzidos em dumps anteriores. */
+        profilesDir: File? = null
     ): DumpSession? {
         outputDir.mkdirs()
         val meter = MemoryMeter()
@@ -168,7 +171,7 @@ object DumpPipeline {
             stage("Lendo o metadata")
             var standoff = false
             metadataSource = if (target.il2cppMerged) {
-                val merged = openMergedMetadata(target, library, elf, cacheDir, outputDir, standoffProfile, onLog, check)
+                val merged = openMergedMetadata(target, library, elf, cacheDir, outputDir, standoffProfile, profilesDir, onLog, check)
                 standoff = merged.second
                 merged.first
             } else {
@@ -319,7 +322,7 @@ object DumpPipeline {
         if (historyDir == null) return
         historyDir.mkdirs()
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())
-        val version = target.versionName.ifEmpty { "sem-versao" }.filter { it.isLetterOrDigit() || it in "._-" }
+        val version = versionTag(target)
         val previous = historyDir.listFiles { f -> f.name.endsWith(".tsv") }?.maxByOrNull { it.lastModified() }
         val snapshot = File(historyDir, "${version}_$stamp.tsv")
         index.copyTo(snapshot, overwrite = true)
@@ -341,6 +344,18 @@ object DumpPipeline {
     const val DIFF_NAME = "diff.txt"
 
     fun historyDirFor(filesDir: File, target: Il2CppTarget) = File(filesDir, "historico/${target.packageName}")
+
+    private fun versionTag(target: Il2CppTarget) = target.versionName.ifEmpty { "sem-versao" }.filter { it.isLetterOrDigit() || it in "._-" }
+
+    /**
+     * true se o jogo ja foi dumpado e a versao instalada mudou desde entao: as
+     * offsets provavelmente mudaram e um dump novo sai com o diff contra o anterior.
+     */
+    fun updatedSinceLastDump(filesDir: File, target: Il2CppTarget): Boolean {
+        val last = historyDirFor(filesDir, target).listFiles { f -> f.name.endsWith(".tsv") }
+            ?.maxByOrNull { it.lastModified() } ?: return false
+        return last.nameWithoutExtension.substringBeforeLast('_') != versionTag(target)
+    }
 
     /**
      * Unreal Engine 4.22+: le as tabelas de reflexao que o UnrealHeaderTool deixa
@@ -403,6 +418,7 @@ object DumpPipeline {
         cacheDir: File,
         outputDir: File,
         profileFile: File?,
+        profilesDir: File?,
         onLog: (String) -> Unit,
         check: () -> Unit
     ): Pair<ByteSource, Boolean> {
@@ -416,9 +432,22 @@ object DumpPipeline {
         }
         var profile = StandoffProfile.DEFAULT
         var base = -1L
-        for (candidate in listOfNotNull(imported, StandoffProfile.DEFAULT)) {
+        // Importado pelo usuario, depois os salvos (baixados ou deduzidos antes), depois o embutido.
+        val known = listOfNotNull(imported) + StandoffProfiles.saved(profilesDir) + StandoffProfile.DEFAULT
+        for (candidate in known) {
             base = StandoffMetadata.locate(library, from, until, check, candidate)
             if (base >= 0L) { profile = candidate; break }
+        }
+        if (base < 0L && looksLikeStandoff(library, from, until)) {
+            // O jogo atualizou e reembaralhou: deduz o layout direto dos dados.
+            onLog("nenhum perfil conhecido serviu (${known.size} testados); deduzindo o layout do metadata dos dados")
+            val solved = StandoffSolver.find(library, from, until, check) { onLog("  $it") }
+            if (solved != null) {
+                base = solved.base
+                profile = solved.profile
+                onLog("  layout deduzido e conferido em +0x${base.toString(16)}")
+                StandoffProfiles.learn(profilesDir, profile)?.let { onLog("  perfil guardado para os proximos dumps: ${it.name}") }
+            }
         }
         if (base < 0L && looksLikeStandoff(library, from, until)) {
             val report = File(outputDir, "standoff_diagnostico.txt")
