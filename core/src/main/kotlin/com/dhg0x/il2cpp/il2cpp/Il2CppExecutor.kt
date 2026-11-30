@@ -148,6 +148,12 @@ class Il2CppExecutor(val metadata: Metadata, val binary: Il2CppBinary) {
         return (0 until reader.count).map { reader.readEntry() }
     }
 
+    /** Solta os caches que crescem com o jogo (modo pouca memoria, entre saidas). */
+    fun trimCaches() {
+        methodModifiers.clear()
+        metadata.trimCaches()
+    }
+
     fun getModifiers(method: Il2CppMethodDefinition): String = methodModifiers.getOrPut(method) {
         val builder = StringBuilder()
         when (method.flags and METHOD_ATTRIBUTE_MEMBER_ACCESS_MASK) {

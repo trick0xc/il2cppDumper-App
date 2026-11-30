@@ -471,6 +471,9 @@ private fun TargetPanel(
             Toggle("script.json + stringliteral.json", outputs.script) { onOutputs(outputs.copy(script = it)) }
             Toggle("il2cpp.h", outputs.header) { onOutputs(outputs.copy(header = it)) }
             Toggle("DummyDll", outputs.dummyDll) { onOutputs(outputs.copy(dummyDll = it)) }
+            Toggle("Modo pouca memoria (mais lento, para aparelhos com pouca RAM)", outputs.lowMemory) {
+                onOutputs(outputs.copy(lowMemory = it))
+            }
             Toggle("Processo separado (sem memoria, morre so o dump)", state.separateProcess, onSeparate)
         }
 

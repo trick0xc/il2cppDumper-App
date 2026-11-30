@@ -298,8 +298,18 @@ class Metadata(source: ByteSource) {
         attributeIndexByImageAndToken = buildAttributeIndex(images, typeRanges, dataRanges)
     }
 
+    /** false: le a string de novo a cada pedido (modo pouca memoria). */
+    @Volatile
+    var cacheStrings: Boolean = true
+
     fun getString(index: Int): String =
-        stringCache.getOrPut(index) { reader.readStringToNull(header.stringOffset + index) }
+        if (cacheStrings) stringCache.getOrPut(index) { reader.readStringToNull(header.stringOffset + index) }
+        else stringCache[index] ?: reader.readStringToNull(header.stringOffset + index)
+
+    /** Solta as strings guardadas; elas voltam a ser lidas sob demanda. */
+    fun trimCaches() {
+        stringCache.clear()
+    }
 
     fun getStringLiteral(index: Int): String {
         val literal = stringLiterals[index]

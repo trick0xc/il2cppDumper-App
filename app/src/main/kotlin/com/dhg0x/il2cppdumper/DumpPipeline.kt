@@ -34,7 +34,9 @@ data class DumpOutputs(
     val dumpCs: Boolean = true,
     val script: Boolean = true,
     val header: Boolean = true,
-    val dummyDll: Boolean = true
+    val dummyDll: Boolean = true,
+    /** Menos RAM: sem cache de strings e caches soltos entre as saidas (mais lento). */
+    val lowMemory: Boolean = false
 )
 
 /**
@@ -216,9 +218,21 @@ object DumpPipeline {
             onLog("MetadataRegistration 0x${binary.metadataRegistrationAddress.toString(16)}")
             binary.integrity.lines().forEach(onLog)
             val executor = Il2CppExecutor(metadata, binary)
+            if (outputs.lowMemory) {
+                metadata.cacheStrings = false
+                onLog("modo pouca memoria: sem cache de strings, caches soltos entre as saidas")
+            }
+            // Entre uma saida e outra: no modo pouca memoria, solta os caches e coleta.
+            val between: () -> Unit = {
+                if (outputs.lowMemory) {
+                    executor.trimCaches()
+                    System.gc()
+                }
+            }
 
             if (outputs.dumpCs) {
                 write(outputDir, "dump.cs", stage, onLog, check) { DumpWriter(executor, DumpOptions()).write(it) }
+                between()
             }
             if (outputs.script) {
                 write(outputDir, "script.json", stage, onLog, check) { ScriptWriter(executor).writeScript(it) }
@@ -226,9 +240,13 @@ object DumpPipeline {
                     ScriptWriter(executor).writeStringLiterals(it)
                 }
             }
-            if (outputs.script) writeScripts(outputDir, target, onLog)
+            if (outputs.script) {
+                writeScripts(outputDir, target, onLog)
+                between()
+            }
             if (outputs.header) {
                 write(outputDir, "il2cpp.h", stage, onLog, check) { HeaderWriter(executor).write(it) }
+                between()
             }
             if (outputs.dumpCs) indexAndCompare(outputDir, "dump.cs", target, historyDir, stage, onLog)
             if (outputs.dummyDll) {

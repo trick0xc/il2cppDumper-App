@@ -77,7 +77,8 @@ class DumpService : Service() {
             dumpCs = intent.getBooleanExtra(EXTRA_DUMP_CS, true),
             script = intent.getBooleanExtra(EXTRA_SCRIPT, true),
             header = intent.getBooleanExtra(EXTRA_HEADER, true),
-            dummyDll = intent.getBooleanExtra(EXTRA_DUMMY_DLL, true)
+            dummyDll = intent.getBooleanExtra(EXTRA_DUMMY_DLL, true),
+            lowMemory = intent.getBooleanExtra(EXTRA_LOW_MEMORY, false)
         )
         worker = thread(name = "dump", isDaemon = false) { work(target, outputDir, outputs) }
         return START_NOT_STICKY
@@ -285,6 +286,7 @@ class DumpService : Service() {
         private const val EXTRA_SCRIPT = "script"
         private const val EXTRA_HEADER = "header"
         private const val EXTRA_DUMMY_DLL = "dummyDll"
+        private const val EXTRA_LOW_MEMORY = "lowMemory"
 
         fun startIntent(context: Context, target: Il2CppTarget, outputDir: File, outputs: DumpOutputs): Intent =
             Intent(context, DumpService::class.java).apply {
@@ -312,6 +314,7 @@ class DumpService : Service() {
                 putExtra(EXTRA_SCRIPT, outputs.script)
                 putExtra(EXTRA_HEADER, outputs.header)
                 putExtra(EXTRA_DUMMY_DLL, outputs.dummyDll)
+                putExtra(EXTRA_LOW_MEMORY, outputs.lowMemory)
             }
 
         private fun marker(context: Context) = File(context.filesDir, "dump-em-andamento.uri")
