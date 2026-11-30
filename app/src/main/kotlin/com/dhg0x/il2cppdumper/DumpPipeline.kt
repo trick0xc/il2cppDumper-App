@@ -11,7 +11,9 @@ import com.dhg0x.il2cpp.io.ByteSource
 import com.dhg0x.il2cpp.metadata.EmbeddedMetadata
 import com.dhg0x.il2cpp.metadata.Metadata
 import com.dhg0x.il2cpp.standoff.StandoffBinary
+import com.dhg0x.il2cpp.standoff.StandoffDiagnostics
 import com.dhg0x.il2cpp.standoff.StandoffMetadata
+import com.dhg0x.il2cpp.standoff.StandoffProfile
 import com.dhg0x.il2cpp.unreal.UnrealImage
 import com.dhg0x.il2cpp.unreal.UnrealReflection
 import com.dhg0x.il2cpp.unreal.UnrealSdkWriter
@@ -73,7 +75,9 @@ object DumpPipeline {
          */
         keepSession: Boolean = false,
         /** Onde guardar o indice de cada versao para comparar com a proxima; null = nao guardar. */
-        historyDir: File? = null
+        historyDir: File? = null,
+        /** Perfil do Standoff importado pelo usuario (JSON), tentado antes do embutido. */
+        standoffProfile: File? = null
     ): DumpSession? {
         outputDir.mkdirs()
         val meter = MemoryMeter()
@@ -162,7 +166,7 @@ object DumpPipeline {
             stage("Lendo o metadata")
             var standoff = false
             metadataSource = if (target.il2cppMerged) {
-                val merged = openMergedMetadata(target, library, elf, cacheDir, onLog, check)
+                val merged = openMergedMetadata(target, library, elf, cacheDir, outputDir, standoffProfile, onLog, check)
                 standoff = merged.second
                 merged.first
             } else {
@@ -254,6 +258,17 @@ object DumpPipeline {
 
     private const val SANITY = 0xFAB11BAFL
     private const val HISTORY_KEEP = 5
+
+    /**
+     * O libunity.so tem cara de Standoff (LoadMetadataFile trocado) mesmo sem perfil
+     * que valide: ha um cabecalho candidato. Ai vale o diagnostico em vez de tentar
+     * o metadata em claro.
+     */
+    private fun looksLikeStandoff(library: ByteSource, from: Long, until: Long): Boolean {
+        val probe = java.io.StringWriter()
+        StandoffDiagnostics.write(library, from, until, probe)
+        return "== candidato em" in probe.toString()
+    }
 
     /** ida_script.py, ghidra_script.py e frida_hooks.js, todos lendo o script.json. */
     private fun writeScripts(outputDir: File, target: Il2CppTarget, onLog: (String) -> Unit) {
@@ -367,17 +382,38 @@ object DumpPipeline {
         library: ByteSource,
         elf: ElfImage,
         cacheDir: File,
+        outputDir: File,
+        profileFile: File?,
         onLog: (String) -> Unit,
         check: () -> Unit
     ): Pair<ByteSource, Boolean> {
         val rodata = elf.sectionNamed(".rodata")
         val from = rodata?.offset ?: 0L
         val until = rodata?.let { it.offset + it.size } ?: library.size
-        val base = StandoffMetadata.locate(library, from, until, check)
+        val imported = profileFile?.takeIf { it.isFile }?.let { file ->
+            runCatching { StandoffProfile.fromJson(file.readText()) }
+                .onFailure { onLog("  AVISO: perfil ${file.name} invalido: ${it.message}") }
+                .getOrNull()
+        }
+        var profile = StandoffProfile.DEFAULT
+        var base = -1L
+        for (candidate in listOfNotNull(imported, StandoffProfile.DEFAULT)) {
+            base = StandoffMetadata.locate(library, from, until, check, candidate)
+            if (base >= 0L) { profile = candidate; break }
+        }
+        if (base < 0L && looksLikeStandoff(library, from, until)) {
+            val report = File(outputDir, "standoff_diagnostico.txt")
+            report.bufferedWriter().use { StandoffDiagnostics.write(library, from, until, it) }
+            throw IllegalStateException(
+                "o layout do metadata do Standoff mudou (atualizacao do jogo?): nenhum perfil validou. " +
+                    "Mande ${report.name} (na pasta de saida) para montar o perfil novo."
+            )
+        }
         if (base >= 0L) {
-            onLog("metadata do Standoff 2 em +0x${base.toString(16)} do ${target.libraryName} (cabecalho e structs embaralhados)")
-            val source = ApkSource.openDerivedMetadata(target, cacheDir, "standoff", onLog) { destination ->
-                val converted = StandoffMetadata.convert(library, base, check)
+            onLog("metadata do Standoff 2 em +0x${base.toString(16)} do ${target.libraryName} (perfil ${profile.name})")
+            runCatching { File(outputDir, "standoff_profile.json").writeText(profile.toJson()) }
+            val source = ApkSource.openDerivedMetadata(target, cacheDir, "standoff-${profile.name}", onLog) { destination ->
+                val converted = StandoffMetadata.convert(library, base, check, profile)
                 converted.notes.forEach { onLog("  $it") }
                 onLog("  convertido para v31 padrao: ${converted.metadata.size} bytes")
                 destination.writeBytes(converted.metadata)

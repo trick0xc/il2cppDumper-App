@@ -104,6 +104,7 @@ class DumpService : Service() {
                 checkCancelled = { if (cancelled) throw CancellationException("cancelado pelo usuario") },
                 outputs = outputs,
                 historyDir = DumpPipeline.historyDirFor(filesDir, target),
+                standoffProfile = ManualFiles.current(this, ManualFiles.PROFILE)?.let { File(it.path) },
                 onStage = { name ->
                     Log.i(TAG, "stage: $name")
                     file?.println("== $name")

@@ -20,6 +20,7 @@ object ManualFiles {
 
     const val LIBRARY = "lib"
     const val METADATA = "meta"
+    const val PROFILE = "perfil"
 
     private const val BUFFER = 1 shl 20
 

@@ -108,6 +108,8 @@ data class ManualState(
     val dumpBase: String = "",
     val codeRegistration: String = "",
     val metadataRegistration: String = "",
+    /** Perfil do Standoff importado, se houver. */
+    val profile: PickedFile? = null,
     val error: String = ""
 )
 
@@ -312,7 +314,8 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                 libraryAbi = library?.let { file -> ManualFiles.elfAbi(file.path) }.orEmpty(),
                 unrealVersion = library?.let { file -> ManualFiles.unrealVersion(file.path) }.orEmpty(),
                 metadata = metadata,
-                metadataVersion = metadata?.let { file -> ManualFiles.metadataVersion(file.path) } ?: 0
+                metadataVersion = metadata?.let { file -> ManualFiles.metadataVersion(file.path) } ?: 0,
+                profile = ManualFiles.current(app, ManualFiles.PROFILE)
             )
         }
     }
@@ -322,6 +325,26 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
     fun importLibrary(uri: Uri) = importManual(uri, ManualFiles.LIBRARY)
 
     fun importMetadata(uri: Uri) = importManual(uri, ManualFiles.METADATA)
+
+    /** Perfil de layout do Standoff (JSON), para quando o jogo reembaralhar. */
+    fun importProfile(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            try {
+                val picked = ManualFiles.import(app, uri, ManualFiles.PROFILE) { }
+                com.dhg0x.il2cpp.standoff.StandoffProfile.fromJson(File(picked.path).readText())
+                _manual.update { it.copy(profile = picked, error = "") }
+            } catch (error: Throwable) {
+                ManualFiles.clear(app, ManualFiles.PROFILE)
+                _manual.update { it.copy(profile = null, error = "perfil invalido: ${error.message ?: error}") }
+            }
+        }
+    }
+
+    fun clearProfile() {
+        ManualFiles.clear(getApplication(), ManualFiles.PROFILE)
+        _manual.update { it.copy(profile = null) }
+    }
 
     private fun importManual(uri: Uri, kind: String) {
         if (manualJob?.isActive == true) return
@@ -532,6 +555,7 @@ class DumperViewModel(application: Application) : AndroidViewModel(application) 
                         checkCancelled = { context.ensureActive() },
                         outputs = outputs,
                         historyDir = DumpPipeline.historyDirFor(getApplication<Application>().filesDir, target),
+                        standoffProfile = ManualFiles.current(getApplication(), ManualFiles.PROFILE)?.let { File(it.path) },
                         onStage = { stage ->
                             Log.i(TAG, "stage: $stage")
                             _state.update { it.copy(stage = stage) }

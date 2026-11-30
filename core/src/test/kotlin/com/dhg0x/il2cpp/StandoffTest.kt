@@ -32,6 +32,13 @@ class StandoffTest {
             val base = StandoffMetadata.locate(host, rodata.offset, rodata.offset + rodata.size)
             assertTrue(base > 0, "blob nao achado")
             val converted = StandoffMetadata.convert(host, base)
+            // Um perfil lido do JSON converte exatamente igual ao embutido.
+            val viaJson = com.dhg0x.il2cpp.standoff.StandoffProfile.fromJson(com.dhg0x.il2cpp.standoff.StandoffProfile.DEFAULT.toJson())
+            assertTrue(converted.metadata.contentEquals(StandoffMetadata.convert(host, base, profile = viaJson).metadata))
+            // E o diagnostico acha o cabecalho certo como primeiro candidato.
+            val report = java.io.StringWriter()
+            com.dhg0x.il2cpp.standoff.StandoffDiagnostics.write(host, rodata.offset, rodata.offset + rodata.size, report)
+            assertTrue("== candidato em +0x${base.toString(16)}" in report.toString(), report.toString().take(300))
             val metadata = Metadata(converted.metadata)
             assertEquals(31.0, metadata.version)
             assertEquals(36015, metadata.typeDefs.size)

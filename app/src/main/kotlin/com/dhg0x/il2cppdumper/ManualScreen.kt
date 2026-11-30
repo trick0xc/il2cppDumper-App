@@ -49,6 +49,8 @@ fun ManualScreen(
     onDumpBase: (String) -> Unit,
     onCodeRegistration: (String) -> Unit,
     onMetadataRegistration: (String) -> Unit,
+    onPickProfile: () -> Unit,
+    onClearProfile: () -> Unit,
     onContinue: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -128,6 +130,18 @@ fun ManualScreen(
             )
             AddressField("CodeRegistration", state.codeRegistration, onCodeRegistration)
             AddressField("MetadataRegistration", state.metadataRegistration, onMetadataRegistration)
+            Text(
+                "Perfil do Standoff 2 (JSON): so precisa se o jogo atualizar e o app pedir um perfil novo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) { PickedRow(state.profile, extra = "") }
+                if (state.profile != null) {
+                    IconButton(onClick = onClearProfile, enabled = idle) { Icon(Icons.Default.Close, contentDescription = "Remover perfil") }
+                }
+            }
+            OutlinedButton(onClick = onPickProfile, enabled = idle) { Text(if (state.profile == null) "Importar perfil" else "Trocar perfil") }
         }
 
         Button(

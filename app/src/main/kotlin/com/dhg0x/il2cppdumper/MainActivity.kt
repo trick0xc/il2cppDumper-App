@@ -130,6 +130,9 @@ fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewMo
     val pickMetadata = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(model::importMetadata)
     }
+    val pickProfile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(model::importProfile)
+    }
 
     LaunchedEffect(Unit) { model.scanIfNeeded() }
 
@@ -203,6 +206,8 @@ fun DumperScreen(appearance: AppearanceSettings, model: DumperViewModel = viewMo
                     onDumpBase = model::setManualDumpBase,
                     onCodeRegistration = model::setManualCodeRegistration,
                     onMetadataRegistration = model::setManualMetadataRegistration,
+                    onPickProfile = { pickProfile.launch(arrayOf("application/json", "text/*", "*/*")) },
+                    onClearProfile = model::clearProfile,
                     onContinue = model::confirmManual,
                     onClose = model::closeManual
                 )
