@@ -2,15 +2,15 @@ package com.dhg0x.il2cppdumper
 
 import android.app.Application
 import android.util.Log
-import com.trickhook.il2cpp.arm64.AnalyzerOpenResult
-import com.trickhook.il2cpp.arm64.CodeSite
-import com.trickhook.il2cpp.arm64.ListingWriter
-import com.trickhook.il2cpp.arm64.MethodAnalyzer
-import com.trickhook.il2cpp.arm64.MethodRef
-import com.trickhook.il2cpp.arm64.StringReference
-import com.trickhook.il2cpp.unity.AssetInventory
-import com.trickhook.il2cpp.unity.Il2CppScriptResolver
-import com.trickhook.il2cpp.unity.UnityAssetExtractor
+import com.dhg0x.il2cpp.arm64.AnalyzerOpenResult
+import com.dhg0x.il2cpp.arm64.CodeSite
+import com.dhg0x.il2cpp.arm64.ListingWriter
+import com.dhg0x.il2cpp.arm64.MethodAnalyzer
+import com.dhg0x.il2cpp.arm64.MethodRef
+import com.dhg0x.il2cpp.arm64.StringReference
+import com.dhg0x.il2cpp.unity.AssetInventory
+import com.dhg0x.il2cpp.unity.Il2CppScriptResolver
+import com.dhg0x.il2cpp.unity.UnityAssetExtractor
 import java.util.Locale
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope

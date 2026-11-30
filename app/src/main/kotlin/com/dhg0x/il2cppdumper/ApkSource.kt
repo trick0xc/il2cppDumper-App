@@ -4,10 +4,10 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
-import com.trickhook.il2cpp.elf.ElfImage
-import com.trickhook.il2cpp.io.ByteSource
-import com.trickhook.il2cpp.io.MappedByteSource
-import com.trickhook.il2cpp.metadata.EmbeddedMetadata
+import com.dhg0x.il2cpp.elf.ElfImage
+import com.dhg0x.il2cpp.io.ByteSource
+import com.dhg0x.il2cpp.io.MappedByteSource
+import com.dhg0x.il2cpp.metadata.EmbeddedMetadata
 import java.io.File
 import java.util.zip.ZipFile
 
