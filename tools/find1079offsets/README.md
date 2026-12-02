@@ -14,27 +14,34 @@ localizar por **forma do codigo**, nao pelo nome.
 
 ## Ancoragem
 
-A unica referencia estavel entre builds e a string literal `"anogs"` (DllImport
-alvo do bridge `AnoSDKNamespace.*`). Dela cascata:
+**Revisada apos PR #11 do Biel-x (`dhg0x/manager`, 2026-12-02 noite):** captura
+spawn-mode refutou a hipotese do passo A sobre `PEPHNHOLMAK(string, string)`.
+A funcao **NAO** e bridge JNI pesado — e XOR puro simetrico. Nova ancora e
+mais robusta porque XOR+modular arithmetic eh estrutural, nao depende de
+exports JNI que podem ter nomes variaveis.
 
-1. **`PEPHNHOLMAK(string, string)`** — overload JNI pesado; contem a string
-   `"anogs"` em `.rodata`. Encontrado por `ADRP+ADD → ".rodata:anogs"` dentro da
-   funcao + densidade alta de BL para exports JNI (`FindClass`, `GetMethodID`,
-   `CallObjectMethod`, `NewStringUTF`).
-2. **`PEPHNHOLMAK(List<byte>, string)`** — overload bytes; mesma classe
-   (vtable/classinfo ptr adjacente ao anterior), ~390B, zero BL para JNI stubs,
-   usa UTF8/List<byte> ops.
-3. **`EHKHDPMNLIL`** — compositor principal; chama ambos `PEPHNHOLMAK` + 2
-   `byte[]` getters do bridge `ECHECHLMHKC` + `Encoding.UTF8.get` +
-   `TimeService.CurrentGameSimulationTimer` + `ILFixDynamicMethodWrapper.GetPatch`.
-   Tamanho ~1460B, ~365 insns.
-4. **`AABJEIDAMIE`** — sibling com fingerprint estrutural quase identica a
-   EHKHDPMNLIL (mesmas BLs do bridge + crypto), toma `bool=false`.
-5. **`FCLLPHIHECP`** — sender; assinatura `(string, byte[], uint, uint)`
-   identificada por uso dos regs x0..x3 no prologue + proximidade de chamadas
-   ao bridge export `BBBPFMDOEOK`.
-6. **`CFHPLJBNANC`** — helper `(long, byte[], byte[])`; proximidade com
-   compositor + assinatura de arg usage x0..x2.
+Cascata atual:
+
+1. **`PEPHNHOLMAK(string, string)` @ 0x83DE6CC** — cifra XOR reverso:
+   `ct[i] = pt[i] XOR key[(L-i) mod K]`. Fingerprint:
+   - Loop byte-a-byte: `ldrb` → `eor` → `strb` em janela curta (≤4 insns)
+   - `udiv` + `msub` para calcular `(L-i) mod K`
+   - 1 chamada a `il2cpp_array_new*` (byte[] de retorno)
+   - Tamanho tipico 500–10000B (observado 4308B em uma build)
+2. **`GMIJDJLENDN(string, string) @ 0x83E0FF0`** — `base64(PEPHNHOLMAK(...))`.
+   Wrapper curto que chama (1) + `Convert.ToBase64String`.
+3. **`AABJEIDAMIE` @ 0x3ED1E4C** — **COMPOSER REAL** (nao EHKHDPMNLIL).
+   Chama 24× GMIJDJLENDN + 9× PEPHNHOLMAK + emite envelope `6db490eb`.
+   Toma `bool=false`.
+4. **`EHKHDPMNLIL` @ 0x3ECD178** — composer_legacy; mesma estrutura mas
+   0 hits na captura real. Assinatura sem arg `bool`.
+5. **`FCLLPHIHECP` @ 0x3ECDAC0** — sender; assinatura `(string, byte[], uint, uint)`.
+6. **`CFHPLJBNANC` @ 0x3ED0F28** — helper `(long, byte[], byte[])`.
+7. **`PEPHNHOLMAK(List<byte>, string) @ 0x83E1728`** — overload bytes (0 hits
+   em cmd 1079 na captura; mantido como alvo opcional).
+
+A **"anogs" literal** fica so como anchor de 2a classe (nao vai aparecer dentro
+da funcao XOR, pode aparecer em outras partes do DllImport bridge).
 
 ## Uso
 
@@ -106,15 +113,19 @@ tools/find1079offsets/
 - [x] Capstone disasm do .text inteiro (com skipdata pra padding pre-codigo)
 - [x] ADRP+ADD → string literal resolver
 - [x] Function enumerator por RET boundaries
-- [x] Signature matcher base + ancora PEPHNHOLMAK(string, string) via "anogs"
+- [x] **Signature matcher XOR** (pos PR#11): ldrb+eor+strb loop + udiv+msub
+      arithmetic + il2cpp_array_new alloc
+- [x] Signature matcher GMIJDJLENDN (base64 wrapper do PEPHNHOLMAK)
 - [x] Integracao ff_decrypt (flag `--decrypt`)
 - [x] `--emit-targets` que gera `targets.txt` compativel com logd-aux
-- [ ] **JNI indirect call detector** (FASE 2): `blr xN` apos `ldr xN, [xM, #off]`
-      onde xM e vtable de JNIEnv — essencial pra confidence alta na ancora
-- [ ] Demais 5 alvos (FASE 2): cascata a partir da ancora
+- [ ] FASE 2: AABJEIDAMIE composer_main (chama 24× GMIJDJLENDN + 9× PEPHNHOLMAK
+      + emite envelope `6db490eb`)
+- [ ] FASE 2: FCLLPHIHECP sender, CFHPLJBNANC helper3
 - [ ] Unit tests sinteticos (binario construido a mao com os padroes)
+- [ ] Validacao end-to-end em `libil2cpp.dec.so` OB55 1.132.1 real
+      (`sha256:bf70daa8...`)
 
-### Smoke test (2026-12-02)
+### Smoke test (2026-12-02 noite, pos-PR#11)
 
 ```
 $ python3 find_1079_offsets.py --lib fixtures/arm64/libil2cpp.so --out out.json
@@ -122,11 +133,17 @@ $ python3 find_1079_offsets.py --lib fixtures/arm64/libil2cpp.so --out out.json
 [load] .text @ 0x24317f0 size=4705940 bytes
 [disasm] 1168262 instrucoes
 [funcs] 57661 funcoes identificadas por RET boundaries
+  pephnholmak_str: 0x27AD354 size=1868 conf=0.60  (low_confidence)
+  gmijdjlendn:     0x28203F4 size=988  conf=0.55  (low_confidence)
 [save] JSON -> out.json
-real 5.1s
+real 5.3s
 ```
 
-Fixture do projeto NAO e uma build com AnoSDK (zero occurrences de "anogs",
-2 simbolos JNI apenas — JNI_OnLoad/Unload). Zero matches aqui e esperado.
-Para validacao real, precisa de `libil2cpp.dec.so` OB55 1.132.1 do dispositivo
-(`sha256:bf70daa8...` conforme `1079CMD-UDP/PASSO-A-ACHADOS-IL2CPP.md`).
+Fixture do projeto NAO e uma build OB55 do FF real. Matches com `low_confidence:true`
+em RVAs genericos sao o esperado — mostram que as assinaturas rodam sem crash.
+Para RVAs corretos, precisa de `libil2cpp.dec.so` OB55 1.132.1 do dispositivo
+(`sha256:bf70daa8...`), e os RVAs reais devem bater com:
+  - PEPHNHOLMAK(string,string): 0x83DE6CC
+  - GMIJDJLENDN:                0x83E0FF0
+  - AABJEIDAMIE:                0x3ED1E4C
+  - (etc, ver `1079CMD-UDP/PASSO-A-ACHADOS-IL2CPP.md` no repo `dhg0x/manager`)

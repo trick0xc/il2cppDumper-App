@@ -39,19 +39,22 @@ def emit_targets_txt(matches: list[Match], module: str, out_path: Path) -> None:
 
     arg_shape padroes — configurados conforme o que a hwbp agent sabe ler:
     """
+    # Kinds atualizados pos-PR#11 do Biel-x (XOR puro, nao JNI).
     arg_shape_defaults = {
         "pephnholmak_str":   "x0=str,x1=str",
         "pephnholmak_bytes": "x0=lb,x1=str",
-        "ehkhdpmnlil":       "x0=skip",
+        "gmijdjlendn":       "x0=str,x1=str",
         "aabjeidaamie":      "x0=u32",
+        "ehkhdpmnlil":       "x0=skip",
         "fcllphihec":        "x0=str,x1=ba,x2=u32,x3=u32",
         "cfhplijbnanc":      "x0=u64,x1=ba,x2=ba",
     }
     kind_by_name = {
-        "pephnholmak_str":   "cipher_jni",
+        "pephnholmak_str":   "cipher_xor",
         "pephnholmak_bytes": "cipher_bytes",
-        "ehkhdpmnlil":       "list_byte_ret",
-        "aabjeidaamie":      "list_byte_ret",
+        "gmijdjlendn":       "hash_base64_xor",
+        "aabjeidaamie":      "composer_main",
+        "ehkhdpmnlil":       "composer_legacy",
         "fcllphihec":        "sender",
         "cfhplijbnanc":      "helper3",
     }
