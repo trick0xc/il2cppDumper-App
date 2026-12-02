@@ -14,3 +14,4 @@ tools/**/obj/
 
 # Copias de trabalho locais do Claude Code
 .claude/
+fixtures/arm64/libil2cpp.dec.so
