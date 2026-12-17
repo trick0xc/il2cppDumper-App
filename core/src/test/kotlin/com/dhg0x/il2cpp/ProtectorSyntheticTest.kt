@@ -8,6 +8,7 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.random.Random
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -48,6 +49,51 @@ class ProtectorSyntheticTest {
         assertEquals(0L, result.bytesUnrecovered)
         assertTrue(result.checksumVerified)
         assertEquals(image.crc, result.actualCrc)
+        assertByteIdentical(image.plain, result.data)
+    }
+
+    @Test
+    fun `reads the december 2026 descriptor layout`() {
+        // Campos do fim 0x20 bytes adiante e constante de ofuscacao 0xBA.
+        val image = build(sectionSize = 0x143844, seed = 0x7C47C5B0L, algo = 1, tailShift = 0x20, mask = 0xBA)
+        val descriptor = assertNotNull(FFProtector.findDescriptor(image.packed))
+        assertEquals(0x20, descriptor.tailShift)
+        assertEquals(0xBA, descriptor.obfuscation)
+        assertEquals(1L, descriptor.algo)
+
+        val result = FFProtector.tryUnpack(image.packed)
+        assertEquals("descriptor", result.keySource)
+        assertEquals(0x47, result.key)
+        assertEquals(0x7C47C5B0L, result.aesSeed)
+        assertEquals("AES-128-CBC", result.window0Method)
+        assertTrue(result.checksumVerified)
+        assertByteIdentical(image.plain, result.data)
+    }
+
+    @Test
+    fun `solves groups that start at window one`() {
+        // Build de dez/2026: grupos de 8 a partir da janela 1, permutacao 1,5,0,4,6,3,2,7.
+        val sigma = intArrayOf(1, 5, 0, 4, 6, 3, 2, 7)
+        for (inPlace in listOf(false, true)) {
+            val image = build(
+                sectionSize = 0x143844, seed = 0x7C47C5B0L, algo = 1,
+                tailShift = 0x20, mask = 0xBA, firstGroup = 1, sigma = sigma
+            )
+            val result = FFProtector.tryUnpack(image.packed, inPlace = inPlace)
+            assertContentEquals(sigma, result.permutation, "inPlace=$inPlace")
+            assertEquals(21, result.windowsRecovered)
+            assertTrue(result.checksumVerified, "inPlace=$inPlace")
+            assertByteIdentical(image.plain, result.data)
+        }
+    }
+
+    @Test
+    fun `solves an unknown permutation on groups that start at window one`() {
+        val sigma = intArrayOf(7, 6, 5, 4, 3, 2, 1, 0)
+        val image = build(sectionSize = 0x143844, seed = 0xC56A888FL, algo = 1, firstGroup = 1, sigma = sigma)
+        val result = FFProtector.tryUnpack(image.packed)
+        assertContentEquals(sigma, result.permutation)
+        assertTrue(result.checksumVerified)
         assertByteIdentical(image.plain, result.data)
     }
 
@@ -216,7 +262,11 @@ class ProtectorSyntheticTest {
         descriptorKeyByte: Int? = null,
         pack: Boolean = true,
         offset: Int = sectionOffset,
-        total: Int = imageSize
+        total: Int = imageSize,
+        tailShift: Int = 0,
+        mask: Int = obfuscation,
+        firstGroup: Int = 2,
+        sigma: IntArray? = null
     ): Image {
         val key = ((seed shr 16) and 0xFF).toInt()
         val plain = ByteArray(total)
@@ -224,7 +274,7 @@ class ProtectorSyntheticTest {
 
         val crc = CRC32().apply { update(plain, offset, sectionSize) }.value
         val packed = plain.copyOf()
-        if (pack) packSection(plain, packed, offset, sectionSize, key, seed, algo)
+        if (pack) packSection(plain, packed, offset, sectionSize, key, seed, algo, firstGroup, sigma)
 
         writeDescriptor(
             image = packed,
@@ -233,7 +283,9 @@ class ProtectorSyntheticTest {
             crc = crc,
             keyByte = descriptorKeyByte ?: key,
             algo = algo,
-            blob = if (includeBlob) keyBlobText(seed) else ""
+            blob = if (includeBlob) keyBlobText(seed, mask) else "",
+            tailShift = tailShift,
+            mask = mask
         )
         writeDescriptor(
             image = plain,
@@ -242,7 +294,9 @@ class ProtectorSyntheticTest {
             crc = crc,
             keyByte = descriptorKeyByte ?: key,
             algo = algo,
-            blob = if (includeBlob) keyBlobText(seed) else ""
+            blob = if (includeBlob) keyBlobText(seed, mask) else "",
+            tailShift = tailShift,
+            mask = mask
         )
         return Image(packed, plain, key, crc)
     }
@@ -283,7 +337,9 @@ class ProtectorSyntheticTest {
         size: Int,
         key: Int,
         seed: Long,
-        algo: Int
+        algo: Int,
+        firstGroup: Int = 2,
+        sigma: IntArray? = null
     ) {
         val end = offset + size
         val windows = windowsOf(offset, end)
@@ -299,10 +355,18 @@ class ProtectorSyntheticTest {
 
         val permute = algo != 2
         val count = windows.size
-        val lastGroupStart = 2 + 8 * ((count - 2) / 8)
+        val lastGroupStart = firstGroup + 8 * ((count - firstGroup) / 8)
         for ((index, destination) in windows) {
             if (index == 0) continue
-            val delta = if (!permute || index >= lastGroupStart) 0 else slotDelta[index % 8] * slotStride
+            val grouped = permute && index >= firstGroup && index < lastGroupStart
+            val delta = when {
+                !grouped -> 0
+                sigma != null -> {
+                    val p = (index - firstGroup) % 8
+                    (sigma[p] - p) * slotStride
+                }
+                else -> slotDelta[index % 8] * slotStride
+            }
             val source = destination + delta
             val length = if (index == count - 1) end - destination else minOf(windowSize, end - destination)
             for (i in 0 until length) packed[source + i] = (plain[destination + i].toInt() xor key).toByte()
@@ -322,14 +386,14 @@ class ProtectorSyntheticTest {
         }
     }
 
-    private fun keyBlobText(seed: Long): String {
+    private fun keyBlobText(seed: Long, mask: Int = obfuscation): String {
         val raw = ByteArray(20)
         byteArrayOf(0x20, 0x24, 0x08, 0x29).copyInto(raw, 0)
         writeBigEndian(raw, 4, 1L)
         writeBigEndian(raw, 8, 1L)
         writeBigEndian(raw, 12, seed)
         writeBigEndian(raw, 16, seed - 1)
-        for (i in raw.indices) raw[i] = (raw[i].toInt() xor obfuscation).toByte()
+        for (i in raw.indices) raw[i] = (raw[i].toInt() xor mask).toByte()
         return Base64.getEncoder().encodeToString(raw)
     }
 
@@ -340,7 +404,9 @@ class ProtectorSyntheticTest {
         crc: Long,
         keyByte: Int,
         algo: Int,
-        blob: String
+        blob: String,
+        tailShift: Int = 0,
+        mask: Int = obfuscation
     ) {
         java.util.Arrays.fill(image, descriptorPosition, descriptorPosition + descriptorLength, 0.toByte())
         writeLittleEndian(image, descriptorPosition, magic.toLong())
@@ -351,9 +417,9 @@ class ProtectorSyntheticTest {
         writeLittleEndian(image, descriptorPosition + 0x20, crc)
         writeLittleEndian(image, descriptorPosition + 0x28, 0x1000L)
         writeLittleEndian(image, descriptorPosition + 0x2c, 1L)
-        image[descriptorPosition + 0x186] = (keyByte xor obfuscation).toByte()
-        writeLittleEndian(image, descriptorPosition + 0x188, algo.toLong())
-        blob.toByteArray(Charsets.US_ASCII).copyInto(image, descriptorPosition + 0x1a8)
+        image[descriptorPosition + 0x186 + tailShift] = (keyByte xor mask).toByte()
+        writeLittleEndian(image, descriptorPosition + 0x188 + tailShift, algo.toLong())
+        blob.toByteArray(Charsets.US_ASCII).copyInto(image, descriptorPosition + 0x1a8 + tailShift)
     }
 
     private fun writeLittleEndian(image: ByteArray, at: Int, value: Long) {
