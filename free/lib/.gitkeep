@@ -1,0 +1,10 @@
+# Pasta lib - coloque aqui a biblioteca IL2CPP do jogo
+#
+# Exemplo: libil2cpp.so, libUE4.so, libunity.so
+# O dumper mapeia esse arquivo diretamente para fazer o dump.
+#
+# No modo manual do app (tela "Dumpar arquivos"), você escolhe a lib
+# e o metadata juntos; eles são copiados para o armazenamento do app
+# (filesDir/manual/lib e filesDir/manual/meta) antes do dump.
+#
+# Coloque o arquivo .so da lib aqui e o restante você faz.

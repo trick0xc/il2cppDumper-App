@@ -1,0 +1,11 @@
+# Pasta metadata - coloque aqui o arquivo de metadata do jogo
+#
+# Exemplo: global-metadata.dat
+# É o arquivo que contém as tabelas de reflexão do IL2CPP (tipos, métodos,
+# campos, strings etc.) que o dumper lê para gerar dump.cs, il2cpp.h, etc.
+#
+# Se o jogo usa Standoff 2 (metadata embaralhado dentro da lib), o app
+# tenta localizar e converter sozinho; se não conseguir, você pode fornecer
+# o global-metadata.dat em claro aqui.
+#
+# Coloque o arquivo aqui e o restante você faz.

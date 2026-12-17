@@ -1,0 +1,2 @@
+free/lib/*.so filter=lfs diff=lfs merge=lfs -text
+free/metadata/*.dat filter=lfs diff=lfs merge=lfs -text
