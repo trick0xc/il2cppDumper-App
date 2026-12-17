@@ -16,7 +16,11 @@ data class ProtectorDescriptor(
     val checksum: Long,
     val firstLoadFileSize: Long,
     val kind: Long,
-    val algo: Long
+    val algo: Long,
+    /** Quanto os campos do fim (byte da chave, algo, blob) andaram em relacao ao layout antigo. */
+    val tailShift: Int = 0,
+    /** Byte com que o byte da chave e o blob vem XOR'ados. */
+    val obfuscation: Int = 0x4F
 ) {
     override fun toString(): String =
         "$name offset=0x${offset.toString(16)} vaddr=0x${virtualAddress.toString(16)} size=0x${size.toString(16)}"
@@ -51,8 +55,16 @@ object FFProtector {
 
     private const val OBFUSCATION_CONSTANT = 0x4F
 
+    // Builds de dez/2026 em diante: campos do fim do descritor 0x20 bytes adiante
+    // (blob em +0x1c8) e outra constante de ofuscacao (0xBA). A constante sai do
+    // proprio blob, que sempre comeca com o ano do build em BCD (0x20 0x2X).
+    private val TAIL_SHIFTS = intArrayOf(0, 0x20)
+
     private const val GROUP_SIZE = 8
-    private const val FIRST_GROUP_INDEX = 2
+    // Janela onde comeca o primeiro grupo permutado: 2 nos builds antigos, 1 a
+    // partir do layout de dez/2026. O solver testa as duas e fica com a que o CRC32 fecha.
+    private const val LEGACY_FIRST_GROUP = 2
+    private const val SHIFTED_FIRST_GROUP = 1
     private const val WINDOW_SIZE = 0x4000
     private const val SLOT_STRIDE = 0x10000
     private const val FIRST_WINDOW_PHASE = 0x2000
@@ -87,6 +99,7 @@ object FFProtector {
     private val KNOWN_PERMUTATIONS = listOf(
         intArrayOf(4, 0, 6, 2, 1, 3, 5, 7),
         intArrayOf(3, 4, 0, 2, 6, 1, 5, 7),
+        intArrayOf(1, 5, 0, 4, 6, 3, 2, 7),
         IDENTITY
     )
 
@@ -99,6 +112,8 @@ object FFProtector {
                     val offset = readUInt32(data, i + 0x14)
                     val size = readUInt32(data, i + 0x1c)
                     if (size != 0L && offset != 0L && offset + size <= data.size) {
+                        val (shift, obfuscation) = detectTail(data, i)
+                        val algoAt = i + ALGO_OFFSET + shift
                         return ProtectorDescriptor(
                             filePosition = i,
                             name = name,
@@ -108,7 +123,9 @@ object FFProtector {
                             checksum = readUInt32(data, i + 0x20),
                             firstLoadFileSize = readUInt32(data, i + 0x28),
                             kind = readUInt32(data, i + 0x2c),
-                            algo = if (i + ALGO_OFFSET + 4 <= data.size) readUInt32(data, i + ALGO_OFFSET) else 0L
+                            algo = if (algoAt + 4 <= data.size) readUInt32(data, algoAt) else 0L,
+                            tailShift = shift,
+                            obfuscation = obfuscation
                         )
                     }
                 }
@@ -204,26 +221,52 @@ object FFProtector {
                 unrecovered += w0Len
             }
 
-            val lastGroupStart = FIRST_GROUP_INDEX + GROUP_SIZE * ((n - FIRST_GROUP_INDEX) / GROUP_SIZE)
+            fun lastGroupStartFor(first: Int) = first + GROUP_SIZE * ((n - first) / GROUP_SIZE)
 
-            for (index in 1 until n) {
-                if (index >= FIRST_GROUP_INDEX && index < lastGroupStart) continue
-                val dst = windows[index].start
-                val len = windowLength(index)
-                if (len <= 0) {
-                    skipped++
-                } else {
-                    copyWindow(dst, data, dst.toInt(), len)
-                    recovered++
+            // As janelas fora dos grupos levam so XOR. Qual faixa e permutada
+            // depende de onde os grupos comecam, entao cada tentativa aplica o
+            // XOR nas suas janelas avulsas e desfaz (XOR de novo) se o CRC32 nao
+            // fechar. Assim as janelas dos grupos continuam cifradas em `data`
+            // mesmo no modo in-place, que e de onde o solver e o encenador leem.
+            fun isLoose(index: Int, first: Int) = index < first || index >= lastGroupStartFor(first)
+            fun toggleLoose(first: Int) {
+                for (index in 1 until n) {
+                    if (!isLoose(index, first)) continue
+                    val dst = windows[index].start
+                    val len = windowLength(index)
+                    if (len > 0) copyWindow(dst, out, dst.toInt(), len)
                 }
             }
 
-            val solved = solvePermutation(data, out, windows, start, end, lastGroupStart, key, descriptor.checksum)
+            val shiftedLayout = descriptor.tailShift != 0
+            val firstGroupOrder = if (shiftedLayout) intArrayOf(SHIFTED_FIRST_GROUP, LEGACY_FIRST_GROUP)
+            else intArrayOf(LEGACY_FIRST_GROUP, SHIFTED_FIRST_GROUP)
+            var firstGroup = firstGroupOrder[0]
+            var solved: Pair<IntArray, String>? = null
+            for (candidate in firstGroupOrder) {
+                toggleLoose(candidate)
+                solved = solvePermutation(
+                    data, out, windows, start, end, candidate, lastGroupStartFor(candidate), key, descriptor.checksum
+                )
+                if (solved != null) {
+                    firstGroup = candidate
+                    break
+                }
+                toggleLoose(candidate)
+            }
+            if (solved == null) toggleLoose(firstGroup)
+            val lastGroupStart = lastGroupStartFor(firstGroup)
+
+            for (index in 1 until n) {
+                if (!isLoose(index, firstGroup)) continue
+                if (windowLength(index) <= 0) skipped++ else recovered++
+            }
+
             if (solved != null) {
                 sigma = solved.first
-                sigmaSource = solved.second
+                sigmaSource = solved.second + if (firstGroup != LEGACY_FIRST_GROUP) ", groups from window $firstGroup" else ""
             } else if (descriptor.algo != 2L) {
-                sigma = KNOWN_PERMUTATIONS[0]
+                sigma = if (shiftedLayout) KNOWN_PERMUTATIONS[2] else KNOWN_PERMUTATIONS[0]
                 sigmaSource = "fallback table"
             } else {
                 sigmaSource = "identity (algo 2)"
@@ -233,10 +276,10 @@ object FFProtector {
             // cai dentro da faixa permutada ela fica sempre na posicao 7 do
             // grupo, e um buffer de GROUP_SIZE * WINDOW_SIZE estoura. Dimensiona
             // pela maior janela que realmente vai ser encenada.
-            val longestMember = (FIRST_GROUP_INDEX until lastGroupStart)
+            val longestMember = (firstGroup until lastGroupStart)
                 .maxOfOrNull { windowLength(it) } ?: WINDOW_SIZE
             val scratch = ByteArray((GROUP_SIZE - 1) * WINDOW_SIZE + maxOf(WINDOW_SIZE, longestMember))
-            var index = FIRST_GROUP_INDEX
+            var index = firstGroup
             while (index < lastGroupStart) {
                 val groupEnd = minOf(index + GROUP_SIZE, lastGroupStart)
                 val members = groupEnd - index
@@ -320,11 +363,12 @@ object FFProtector {
         windows: List<Window>,
         start: Long,
         end: Long,
+        firstGroup: Int,
         lastGroupStart: Int,
         key: Int,
         target: Long
     ): Pair<IntArray, String>? {
-        val count = lastGroupStart - FIRST_GROUP_INDEX
+        val count = lastGroupStart - firstGroup
         if (count <= 0) return null
         val n = windows.size
 
@@ -342,9 +386,9 @@ object FFProtector {
         // nao couber o aplicador pula a janela e deixa cifrado, e ai nenhum
         // CRC fecha: melhor nem tentar resolver.
         for (k in 0 until count) {
-            val len = lengthOf(FIRST_GROUP_INDEX + k)
+            val len = lengthOf(firstGroup + k)
             if (len <= 0) return null
-            val groupBase = FIRST_GROUP_INDEX + GROUP_SIZE * (k / GROUP_SIZE)
+            val groupBase = firstGroup + GROUP_SIZE * (k / GROUP_SIZE)
             for (j in 0 until GROUP_SIZE) {
                 if (groupBase + j >= n) return null
                 if (windows[groupBase + j].start + len > end) return null
@@ -366,8 +410,8 @@ object FFProtector {
         val rests = LongArray(count)
         val lens = IntArray(count)
         for (k in 0 until count) {
-            val at = windows[FIRST_GROUP_INDEX + k].start
-            val len = lengthOf(FIRST_GROUP_INDEX + k)
+            val at = windows[firstGroup + k].start
+            val len = lengthOf(firstGroup + k)
             val rest = total.toLong() - (at - start) - len
             rests[k] = rest
             lens[k] = len
@@ -377,7 +421,7 @@ object FFProtector {
 
         val aggregate = Array(GROUP_SIZE) { LongArray(GROUP_SIZE) }
         for (k in 0 until count) {
-            val groupBase = FIRST_GROUP_INDEX + GROUP_SIZE * (k / GROUP_SIZE)
+            val groupBase = firstGroup + GROUP_SIZE * (k / GROUP_SIZE)
             val p = k % GROUP_SIZE
             for (j in 0 until GROUP_SIZE) {
                 val at = windows[groupBase + j].start
@@ -485,8 +529,26 @@ object FFProtector {
         }
     }
 
+    /** Acha onde esta o blob da chave e com que constante ele foi ofuscado. */
+    private fun detectTail(data: ByteArray, descriptorAt: Long): Pair<Int, Int> {
+        for (shift in TAIL_SHIFTS) {
+            val raw = decodeBlobText(data, descriptorAt + KEY_BLOB_OFFSET + shift) ?: continue
+            val obfuscation = (raw[0].toInt() and 0xFF) xor BUILD_YEAR_PREFIX
+            val century = (raw[1].toInt() and 0xFF) xor obfuscation
+            // Segundo byte do ano em BCD: 0x20..0x39 (2020..2039).
+            if (century in 0x20..0x39 && (century and 0x0F) <= 9) return shift to obfuscation
+        }
+        return 0 to OBFUSCATION_CONSTANT
+    }
+
     private fun readKeyBlob(data: ByteArray, descriptor: ProtectorDescriptor): ByteArray? {
-        val at = descriptor.filePosition + KEY_BLOB_OFFSET
+        val raw = decodeBlobText(data, descriptor.filePosition + KEY_BLOB_OFFSET + descriptor.tailShift)
+            ?: return null
+        for (j in raw.indices) raw[j] = (raw[j].toInt() xor descriptor.obfuscation).toByte()
+        return if ((raw[0].toInt() and 0xFF) != BUILD_YEAR_PREFIX) null else raw
+    }
+
+    private fun decodeBlobText(data: ByteArray, at: Long): ByteArray? {
         if (at < 0 || at + MIN_KEY_BLOB_CHARS > data.size) return null
 
         val base64Text = StringBuilder()
@@ -504,15 +566,13 @@ object FFProtector {
         } catch (malformed: IllegalArgumentException) {
             return null
         }
-        if (raw.size < MIN_KEY_MATERIAL_SIZE) return null
-        for (j in raw.indices) raw[j] = (raw[j].toInt() xor OBFUSCATION_CONSTANT).toByte()
-        return if ((raw[0].toInt() and 0xFF) != BUILD_YEAR_PREFIX) null else raw
+        return if (raw.size < MIN_KEY_MATERIAL_SIZE) null else raw
     }
 
     private fun keyFromDescriptorByte(data: ByteArray, descriptor: ProtectorDescriptor): Int {
-        val at = descriptor.filePosition + KEY_BYTE_OFFSET
+        val at = descriptor.filePosition + KEY_BYTE_OFFSET + descriptor.tailShift
         if (at < 0 || at >= data.size) return 0
-        return (data[at.toInt()].toInt() and 0xFF) xor OBFUSCATION_CONSTANT
+        return (data[at.toInt()].toInt() and 0xFF) xor descriptor.obfuscation
     }
 
     private fun enumerateWindows(sectionStart: Long, sectionEnd: Long): List<Window> {

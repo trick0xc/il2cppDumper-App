@@ -95,4 +95,7 @@ class VariantTest {
 
     @Test
     fun `free fire max arm32 2 132`() = run("ffmax32_2.132.1")
+
+    @Test
+    fun `free fire arm64 free folder`() = run("ff_free")
 }
